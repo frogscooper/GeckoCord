@@ -177,9 +177,12 @@ class MainActivity : Activity() {
      * with spacers instead, so the bars can take the colour of the page edge.
      * The bottom spacer also tracks the keyboard, keeping the composer visible.
      */
+    @Suppress("DEPRECATION")
     private fun setupEdgeToEdge(root: View) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        window.setDecorFitsSystemWindows(false)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.setDecorFitsSystemWindows(false)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         root.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
