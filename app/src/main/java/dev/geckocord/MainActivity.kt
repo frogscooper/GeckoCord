@@ -143,7 +143,7 @@ class MainActivity : Activity() {
                 session: GeckoSession,
                 url: String?,
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
-                hasUserGesture: Boolean?
+                hasUserGesture: Boolean
             ) {
                 if (!url.isNullOrBlank() && isDiscordUrl(url)) lastUrl = url
             }
