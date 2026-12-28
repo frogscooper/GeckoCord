@@ -22,8 +22,8 @@ Not yet: voice, push, official token bridge, plugin UI.
 
 ## Build
 
-- Android Studio / JDK 17
-- minSdk 26, targetSdk 35
+- Android Studio / JDK 17+
+- minSdk 26, targetSdk 36 (compileSdk 37)
 - GeckoView from `https://maven.mozilla.org/maven2/`
 
 ```bash
