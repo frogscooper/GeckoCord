@@ -249,6 +249,93 @@ class MainActivity : Activity() {
                     .show()
             }
         }
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                pendingFileResult?.complete(pendingFilePrompt?.dismiss())
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingFilePrompt = prompt
+                pendingFileResult = result
+
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    val mime = prompt.mimeTypes?.singleOrNull()?.takeIf { it.isNotBlank() } ?: "*/*"
+                    type = mime
+                    if (!prompt.mimeTypes.isNullOrEmpty() && prompt.mimeTypes!!.size > 1) {
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, prompt.mimeTypes)
+                    }
+                    if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                return try {
+                    startActivityForResult(Intent.createChooser(intent, "Choose file"), REQ_FILE_PICKER)
+                    result
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to open file picker", e)
+                    pendingFilePrompt = null
+                    pendingFileResult = null
+                    GeckoResult.fromValue(prompt.dismiss())
+                }
+            }
+
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> result.complete(prompt.dismiss()) }
+                    .setOnCancelListener { result.complete(prompt.dismiss()) }
+                    .show()
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        result.complete(prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE))
+                    }
+                    .setNegativeButton(android.R.string.cancel) { _, _ ->
+                        result.complete(prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE))
+                    }
+                    .setOnCancelListener { result.complete(prompt.dismiss()) }
+                    .show()
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val input = EditText(this@MainActivity).apply {
+                    setText(prompt.defaultValue ?: "")
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setView(input)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        result.complete(prompt.confirm(input.text.toString()))
+                    }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> result.complete(prompt.dismiss()) }
+                    .setOnCancelListener { result.complete(prompt.dismiss()) }
+                    .show()
+                return result
+            }
+        }
         session.open(rt)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) registerEvalReceiver()
         geckoView.setSession(session)
@@ -535,6 +622,32 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_FILE_PICKER) return
+        val prompt = pendingFilePrompt
+        val result = pendingFileResult
+        pendingFilePrompt = null
+        pendingFileResult = null
+        if (prompt == null || result == null) return
+
+        if (resultCode != RESULT_OK || data == null) {
+            result.complete(prompt.dismiss())
+            return
+        }
+        val clip = data.clipData
+        val single = data.data
+        when {
+            clip != null && clip.itemCount > 0 -> {
+                val uris = Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                result.complete(prompt.confirm(this, uris))
+            }
+            single != null -> result.complete(prompt.confirm(this, single))
+            else -> result.complete(prompt.dismiss())
+        }
+    }
+
     /**
      * Debug builds: run JS in the page's content script from adb, e.g.
      *   adb shell am broadcast -a dev.geckocord.EVAL --es b64 <base64 of "return document.title">
@@ -564,6 +677,9 @@ class MainActivity : Activity() {
         }
         evalReceiver?.let { unregisterReceiver(it) }
         pendingBack?.let { handler.removeCallbacks(it) }
+        pendingFileResult?.complete(pendingFilePrompt?.dismiss())
+        pendingFilePrompt = null
+        pendingFileResult = null
         session.close()
         super.onDestroy()
     }
