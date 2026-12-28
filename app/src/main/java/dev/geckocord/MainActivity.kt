@@ -38,7 +38,7 @@ class MainActivity : Activity() {
         // the desktop client and make it phone-friendly with the built-in
         // "mobile" extension (assets/mobile/).
         private const val DESKTOP_UA =
-            "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+            "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
 
         private const val MOBILE_EXT_URI = "resource://android/assets/mobile/"
         private const val MOBILE_EXT_ID = "mobile@geckocord"
