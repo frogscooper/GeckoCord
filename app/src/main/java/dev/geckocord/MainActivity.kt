@@ -1,24 +1,36 @@
 package dev.geckocord
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ContentValues
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
+import android.webkit.MimeTypeMap
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.EditText
+import android.widget.ProgressBar
+import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -26,6 +38,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebResponse
 
 /** Embeds Discord web in GeckoView instead of Chromium WebView. */
 class MainActivity : Activity() {
@@ -46,11 +59,17 @@ class MainActivity : Activity() {
         private const val MOBILE_EXT_ID = "mobile@geckocord"
         private const val NATIVE_APP = "geckocord"
         private const val BACK_TIMEOUT_MS = 300L
+        private const val REQ_PERMISSIONS = 1001
+        private const val REQ_FILE_PICKER = 1002
+        private const val KEY_LAST_URL = "last_url"
+        private const val MAX_CRASH_RELOADS = 3
+        private const val CRASH_WINDOW_MS = 30_000L
         private val DISCORD_DARK = Color.rgb(0x1E, 0x1F, 0x22)
         private val CSS_RGB = Regex("""rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)""")
     }
 
     private lateinit var session: GeckoSession
+    private lateinit var geckoView: GeckoView
     private val handler = Handler(Looper.getMainLooper())
 
     private var port: WebExtension.Port? = null
@@ -61,20 +80,35 @@ class MainActivity : Activity() {
     private var backId = 0
     private var pendingBack: Runnable? = null
 
+    private var lastUrl: String = DISCORD_URL
+    private var pendingPermissionCallback: GeckoSession.PermissionDelegate.Callback? = null
+    private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
+    private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
+    private val openDialogs = mutableListOf<AlertDialog>()
+    private val crashTimes = ArrayDeque<Long>()
+
     private var evalReceiver: BroadcastReceiver? = null
     private lateinit var statusSpacer: View
     private lateinit var navSpacer: View
+    private lateinit var progressBar: ProgressBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        val view = findViewById<GeckoView>(R.id.geckoview)
+        geckoView = findViewById(R.id.geckoview)
         statusSpacer = findViewById(R.id.status_spacer)
         navSpacer = findViewById(R.id.nav_spacer)
-        view.coverUntilFirstPaint(DISCORD_DARK)
+        progressBar = findViewById(R.id.progress_bar)
+        geckoView.coverUntilFirstPaint(DISCORD_DARK)
         setupEdgeToEdge(findViewById(R.id.root))
         applyBarColors(DISCORD_DARK, DISCORD_DARK)
+
+        // A recreated activity replays its original intent, so only honour a
+        // deep link on a fresh start; onNewIntent handles links after that.
+        lastUrl = (if (savedInstanceState == null) discordDeepLink(intent) else null)
+            ?: savedInstanceState?.getString(KEY_LAST_URL)
+            ?: DISCORD_URL
 
         val rt = runtime ?: GeckoRuntime.create(
             this,
@@ -93,10 +127,78 @@ class MainActivity : Activity() {
             .build()
 
         session = GeckoSession(sessionSettings)
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                progressBar.progress = 5
+                progressBar.visibility = View.VISIBLE
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                progressBar.progress = progress
+                if (progress >= 100) progressBar.visibility = View.GONE
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                progressBar.visibility = View.GONE
+                if (success) crashTimes.clear()
+            }
+        }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
                 this@MainActivity.canGoBack = canGoBack
                 updateBackCallback()
+            }
+
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                if (!url.isNullOrBlank() && isDiscordUrl(url)) lastUrl = url
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                val uri = request.uri
+                // Only hand real link clicks and new-window requests to the
+                // browser. Redirects and script navigations (OAuth logins that
+                // leave discord.com and come back) stay in the app.
+                val leavesApp = request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW ||
+                    (request.hasUserGesture && !request.isRedirect)
+                if (leavesApp && isExternalWebUrl(uri)) {
+                    openExternal(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                // GeckoView loads the new window itself, so don't call load here.
+                // We have one tab: open in-app links in it after this returns.
+                if (isExternalWebUrl(uri)) {
+                    openExternal(uri)
+                } else if (isAllowedInApp(uri) && isWebUrl(uri)) {
+                    handler.post { if (!isDestroyed) session.loadUri(uri) }
+                }
+                return GeckoResult.fromValue(null)
+            }
+        }
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCrash(session: GeckoSession) {
+                Log.w(TAG, "Gecko content process crashed; reloading $lastUrl")
+                recoverSession()
+            }
+
+            override fun onKill(session: GeckoSession) {
+                Log.i(TAG, "Gecko content process killed; reloading $lastUrl")
+                recoverSession()
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                enqueueDownload(response)
             }
         }
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
@@ -110,21 +212,169 @@ class MainActivity : Activity() {
                 else
                     GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
             )
+
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<out String>?,
+                callback: GeckoSession.PermissionDelegate.Callback
+            ) {
+                if (permissions.isNullOrEmpty()) {
+                    callback.grant()
+                    return
+                }
+                val missing = permissions.filter {
+                    checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isEmpty()) {
+                    callback.grant()
+                    return
+                }
+                pendingPermissionCallback?.reject()
+                pendingPermissionCallback = callback
+                requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                if (!isDiscordUrl(uri)) {
+                    callback.reject()
+                    return
+                }
+                // Screen/window capture needs MediaProjection, which we don't
+                // wire up, so refuse it instead of labelling it "camera".
+                if (video?.any { it.source != GeckoSession.PermissionDelegate.MediaSource.SOURCE_CAMERA } == true ||
+                    audio?.any { it.source != GeckoSession.PermissionDelegate.MediaSource.SOURCE_MICROPHONE } == true
+                ) {
+                    callback.reject()
+                    return
+                }
+                val videoSource = video?.firstOrNull { it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_CAMERA }
+                val audioSource = audio?.firstOrNull { it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_MICROPHONE }
+                val parts = mutableListOf<String>()
+                if (audioSource != null) parts += "microphone"
+                if (videoSource != null) parts += "camera"
+                if (parts.isEmpty()) {
+                    callback.reject()
+                    return
+                }
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Allow ${parts.joinToString(" and ")}?")
+                    .setMessage("Discord is requesting access to your ${parts.joinToString(" and ")}.")
+                    .setPositiveButton("Allow") { _, _ -> callback.grant(videoSource, audioSource) }
+                    .setNegativeButton("Deny") { _, _ -> callback.reject() }
+                    .setOnCancelListener { callback.reject() }
+                )
+            }
+        }
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                pendingFileResult?.complete(pendingFilePrompt?.dismiss())
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingFilePrompt = prompt
+                pendingFileResult = result
+
+                val intent = if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.FOLDER) {
+                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                } else {
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        val mimes = acceptMimeTypes(prompt.mimeTypes)
+                        type = mimes.singleOrNull() ?: "*/*"
+                        if (mimes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimes.toTypedArray())
+                        if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                return try {
+                    startActivityForResult(Intent.createChooser(intent, "Choose file"), REQ_FILE_PICKER)
+                    result
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to open file picker", e)
+                    pendingFilePrompt = null
+                    pendingFileResult = null
+                    GeckoResult.fromValue(prompt.dismiss())
+                }
+            }
+
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> result.complete(prompt.dismiss()) }
+                    .setOnCancelListener { result.complete(prompt.dismiss()) }
+                )
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        result.complete(prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE))
+                    }
+                    .setNegativeButton(android.R.string.cancel) { _, _ ->
+                        result.complete(prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE))
+                    }
+                    .setOnCancelListener { result.complete(prompt.dismiss()) }
+                )
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val input = EditText(this@MainActivity).apply {
+                    setText(prompt.defaultValue ?: "")
+                }
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
+                    .setTitle(prompt.title)
+                    .setMessage(prompt.message)
+                    .setView(input)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        result.complete(prompt.confirm(input.text.toString()))
+                    }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> result.complete(prompt.dismiss()) }
+                    .setOnCancelListener { result.complete(prompt.dismiss()) }
+                )
+                return result
+            }
         }
         session.open(rt)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) registerEvalReceiver()
-        view.setSession(session)
+        geckoView.setSession(session)
 
         // Install the mobile layout extension before loading Discord so its
         // content scripts apply to the first page load.
         rt.webExtensionController.ensureBuiltIn(MOBILE_EXT_URI, MOBILE_EXT_ID).accept(
             { ext ->
                 if (ext != null) attachMessaging(ext)
-                session.loadUri(DISCORD_URL)
+                session.loadUri(lastUrl)
             },
             { e ->
                 Log.e(TAG, "Failed to install mobile layout extension", e)
-                session.loadUri(DISCORD_URL)
+                session.loadUri(lastUrl)
             }
         )
 
@@ -299,6 +549,302 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun discordDeepLink(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.dataString ?: return null
+        return if (isDiscordUrl(data)) data else null
+    }
+
+    private fun isDiscordUrl(url: String): Boolean {
+        val host = Uri.parse(url).host?.lowercase() ?: return false
+        return host == "discord.com" || host.endsWith(".discord.com") || host == "discord.gg"
+    }
+
+    /** Keep Discord, captcha, and non-http(s) internal schemes inside GeckoView. */
+    private fun isAllowedInApp(url: String): Boolean {
+        val uri = Uri.parse(url)
+        val scheme = uri.scheme?.lowercase() ?: return true
+        if (scheme != "http" && scheme != "https") return scheme == "about" || scheme == "data" || scheme == "blob"
+        val host = uri.host?.lowercase() ?: return true
+        return host == "discord.com" ||
+            host.endsWith(".discord.com") ||
+            host == "discord.gg" ||
+            host.endsWith(".discordapp.com") ||
+            host.endsWith(".hcaptcha.com") ||
+            host == "hcaptcha.com" ||
+            host.endsWith(".recaptcha.net") ||
+            host.endsWith(".cloudflare.com")
+    }
+
+    private fun isWebUrl(url: String): Boolean {
+        val scheme = Uri.parse(url).scheme?.lowercase()
+        return scheme == "http" || scheme == "https"
+    }
+
+    private fun isExternalWebUrl(url: String): Boolean = isWebUrl(url) && !isAllowedInApp(url)
+
+    /** Track dialogs so onDestroy can dismiss them instead of leaking the window. */
+    private fun showDialog(builder: AlertDialog.Builder) {
+        val dialog = builder.create()
+        dialog.setOnDismissListener { openDialogs.remove(dialog) }
+        openDialogs.add(dialog)
+        dialog.show()
+    }
+
+    /** Turn accept entries like .png, image/png, or image wildcards into picker MIME types. */
+    private fun acceptMimeTypes(accept: Array<out String>?): List<String> {
+        val map = MimeTypeMap.getSingleton()
+        return accept.orEmpty()
+            .flatMap { it.split(",") }
+            .mapNotNull { entry ->
+                val e = entry.trim().lowercase()
+                when {
+                    e.isEmpty() -> null
+                    e.startsWith(".") -> map.getMimeTypeFromExtension(e.substring(1))
+                    e.contains("/") -> e
+                    else -> map.getMimeTypeFromExtension(e)
+                }
+            }
+            .distinct()
+    }
+
+    private fun openExternal(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to open external URL: $url", e)
+            Toast.makeText(this, "Could not open link", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Reload after a crash, but stop if the page crashed 3 times within 30s. */
+    private fun recoverSession() {
+        val rt = runtime ?: return
+        val now = SystemClock.elapsedRealtime()
+        while (crashTimes.isNotEmpty() && now - crashTimes.first() > CRASH_WINDOW_MS) crashTimes.removeFirst()
+        if (crashTimes.size >= MAX_CRASH_RELOADS) {
+            Log.w(TAG, "Gecko content process keeps crashing; not reloading")
+            showDialog(
+                AlertDialog.Builder(this)
+                    .setMessage("This page keeps crashing.")
+                    .setPositiveButton("Reload") { _, _ ->
+                        crashTimes.clear()
+                        if (!session.isOpen) session.open(rt)
+                        session.loadUri(lastUrl)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+            )
+            return
+        }
+        crashTimes.addLast(now)
+        if (!session.isOpen) session.open(rt)
+        session.loadUri(lastUrl)
+    }
+
+    /**
+     * Save the response body ourselves: DownloadManager would re-fetch the URL
+     * without cookies and can't read blob: downloads.
+     */
+    private fun enqueueDownload(response: WebResponse) {
+        val body = response.body
+        if (body == null) {
+            Toast.makeText(this, "Download failed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val name = downloadFilename(response)
+        val mime = header(response, "Content-Type")
+            ?.substringBefore(";")?.trim()?.takeIf { it.contains("/") }
+            ?: "application/octet-stream"
+        val app = applicationContext
+        Thread {
+            var saved = false
+            try {
+                saved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    saveToMediaStore(app, name, mime, body)
+                } else {
+                    saveToAppDownloads(app, name, body)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Download failed: $name", e)
+            } finally {
+                try {
+                    body.close()
+                } catch (_: Exception) {
+                }
+            }
+            val msg = if (saved) "Saved $name to Downloads" else "Download failed"
+            handler.post { Toast.makeText(app, msg, Toast.LENGTH_SHORT).show() }
+        }.start()
+    }
+
+    private fun header(response: WebResponse, name: String): String? =
+        response.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
+    private fun downloadFilename(response: WebResponse): String {
+        val cd = header(response, "Content-Disposition")
+        val fromHeader = cd?.let { contentDispositionFilename(it) }
+        val fromUrl = try {
+            Uri.parse(response.uri).lastPathSegment
+        } catch (_: Exception) {
+            null
+        }
+        val raw = fromHeader ?: fromUrl?.takeIf { it.isNotBlank() } ?: "download"
+        val clean = raw
+            .replace("..", "")
+            .filter { it != '/' && it != '\\' && !it.isISOControl() }
+            .trim()
+        return clean.ifBlank { "download" }
+    }
+
+    /** filename*=UTF-8''... wins over filename="..." / filename=... */
+    private fun contentDispositionFilename(cd: String): String? {
+        Regex("""filename\*\s*=\s*([^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.let { m ->
+            val v = m.groupValues[1].trim().trim('"')
+            val parts = v.split("'", limit = 3)
+            val decoded = if (parts.size == 3) {
+                val charset = parts[0].ifBlank { "UTF-8" }
+                try {
+                    percentDecode(parts[2], charset)
+                } catch (_: Exception) {
+                    percentDecode(parts[2], "UTF-8")
+                }
+            } else {
+                v
+            }
+            if (decoded.isNotBlank()) return decoded
+        }
+        Regex("""filename\s*=\s*("(?:[^"\\]|\\.)*"|[^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.let { m ->
+            val v = m.groupValues[1].trim().removeSurrounding("\"").replace("\\\"", "\"").trim()
+            if (v.isNotBlank()) return v
+        }
+        return null
+    }
+
+    /** Percent-decode without treating '+' as a space. */
+    private fun percentDecode(value: String, charset: String): String {
+        val bytes = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
+            if (c == '%' && i + 2 < value.length) {
+                val b = value.substring(i + 1, i + 3).toIntOrNull(16)
+                if (b != null) {
+                    bytes.write(b)
+                    i += 3
+                    continue
+                }
+            }
+            bytes.write(c.toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+        return String(bytes.toByteArray(), java.nio.charset.Charset.forName(charset))
+    }
+
+    private fun saveToMediaStore(app: Context, name: String, mime: String, body: java.io.InputStream): Boolean {
+        val resolver = app.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+        try {
+            val out = resolver.openOutputStream(uri) ?: throw java.io.IOException("no output stream")
+            out.use { body.copyTo(it) }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return true
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+    }
+
+    /** API 26-28: app-specific downloads dir needs no storage permission. */
+    private fun saveToAppDownloads(app: Context, name: String, body: java.io.InputStream): Boolean {
+        val dir = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return false
+        dir.mkdirs()
+        val file = uniqueFile(dir, name)
+        try {
+            file.outputStream().use { body.copyTo(it) }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+        return true
+    }
+
+    private fun uniqueFile(dir: java.io.File, name: String): java.io.File {
+        var file = java.io.File(dir, name)
+        if (!file.exists()) return file
+        val base = name.substringBeforeLast(".", name)
+        val ext = name.substringAfterLast(".", "")
+        var i = 1
+        while (file.exists()) {
+            file = java.io.File(dir, if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext")
+            i++
+        }
+        return file
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val url = discordDeepLink(intent) ?: return
+        lastUrl = url
+        session.loadUri(url)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_LAST_URL, lastUrl)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_PERMISSIONS) return
+        val callback = pendingPermissionCallback ?: return
+        pendingPermissionCallback = null
+        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            callback.grant()
+        } else {
+            callback.reject()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_FILE_PICKER) return
+        val prompt = pendingFilePrompt
+        val result = pendingFileResult
+        pendingFilePrompt = null
+        pendingFileResult = null
+        if (prompt == null || result == null) return
+
+        if (resultCode != RESULT_OK || data == null) {
+            result.complete(prompt.dismiss())
+            return
+        }
+        val clip = data.clipData
+        val single = data.data
+        val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+        when {
+            clip != null && clip.itemCount > 0 && multiple -> {
+                val uris = Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                result.complete(prompt.confirm(this, uris))
+            }
+            clip != null && clip.itemCount > 0 -> result.complete(prompt.confirm(this, clip.getItemAt(0).uri))
+            single != null -> result.complete(prompt.confirm(this, single))
+            else -> result.complete(prompt.dismiss())
+        }
+    }
+
     /**
      * Debug builds: run JS in the page's content script from adb, e.g.
      *   adb shell am broadcast -a dev.geckocord.EVAL --es b64 <base64 of "return document.title">
@@ -328,6 +874,13 @@ class MainActivity : Activity() {
         }
         evalReceiver?.let { unregisterReceiver(it) }
         pendingBack?.let { handler.removeCallbacks(it) }
+        pendingFileResult?.complete(pendingFilePrompt?.dismiss())
+        pendingFilePrompt = null
+        pendingFileResult = null
+        pendingPermissionCallback?.reject()
+        pendingPermissionCallback = null
+        openDialogs.toList().forEach { it.dismiss() }
+        openDialogs.clear()
         session.close()
         super.onDestroy()
     }
