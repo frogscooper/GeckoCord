@@ -199,6 +199,55 @@ class MainActivity : Activity() {
                 else
                     GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
             )
+
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<out String>?,
+                callback: GeckoSession.PermissionDelegate.Callback
+            ) {
+                if (permissions.isNullOrEmpty()) {
+                    callback.grant()
+                    return
+                }
+                val missing = permissions.filter {
+                    checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isEmpty()) {
+                    callback.grant()
+                    return
+                }
+                pendingPermissionCallback = callback
+                requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                if (!isDiscordUrl(uri)) {
+                    callback.reject()
+                    return
+                }
+                val videoSource = video?.firstOrNull()
+                val audioSource = audio?.firstOrNull()
+                val parts = mutableListOf<String>()
+                if (audioSource != null) parts += "microphone"
+                if (videoSource != null) parts += "camera"
+                if (parts.isEmpty()) {
+                    callback.reject()
+                    return
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Allow ${parts.joinToString(" and ")}?")
+                    .setMessage("Discord is requesting access to your ${parts.joinToString(" and ")}.")
+                    .setPositiveButton("Allow") { _, _ -> callback.grant(videoSource, audioSource) }
+                    .setNegativeButton("Deny") { _, _ -> callback.reject() }
+                    .setOnCancelListener { callback.reject() }
+                    .show()
+            }
         }
         session.open(rt)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) registerEvalReceiver()
@@ -468,6 +517,22 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(KEY_LAST_URL, lastUrl)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_PERMISSIONS) return
+        val callback = pendingPermissionCallback ?: return
+        pendingPermissionCallback = null
+        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            callback.grant()
+        } else {
+            callback.reject()
+        }
     }
 
     /**
