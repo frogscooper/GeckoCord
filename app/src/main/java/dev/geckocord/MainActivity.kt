@@ -173,6 +173,21 @@ class MainActivity : Activity() {
                 return null
             }
         }
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCrash(session: GeckoSession) {
+                Log.w(TAG, "Gecko content process crashed; reloading $lastUrl")
+                recoverSession()
+            }
+
+            override fun onKill(session: GeckoSession) {
+                Log.i(TAG, "Gecko content process killed; reloading $lastUrl")
+                recoverSession()
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                enqueueDownload(response)
+            }
+        }
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
             // Persistent storage keeps the Discord login across restarts.
             override fun onContentPermissionRequest(
@@ -406,6 +421,39 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to open external URL: $url", e)
             Toast.makeText(this, "Could not open link", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun recoverSession() {
+        val rt = runtime ?: return
+        if (!session.isOpen) session.open(rt)
+        session.loadUri(lastUrl)
+    }
+
+    private fun enqueueDownload(response: WebResponse) {
+        val uri = try {
+            Uri.parse(response.uri)
+        } catch (_: Exception) {
+            return
+        }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") {
+            openExternal(response.uri)
+            return
+        }
+        try {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val req = DownloadManager.Request(uri)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            val fileName = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "download"
+            req.setTitle(fileName)
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            response.headers["content-type"]?.let { req.setMimeType(it) }
+            dm.enqueue(req)
+            Toast.makeText(this, "Downloading $fileName…", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Log.w(TAG, "DownloadManager failed, falling back to browser", e)
+            openExternal(response.uri)
         }
     }
 
