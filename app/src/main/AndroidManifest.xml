@@ -5,6 +5,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="GeckoCord"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.GeckoCord">
         <activity
             android:name=".MainActivity"
