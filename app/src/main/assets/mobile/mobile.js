@@ -57,6 +57,7 @@
   let swallowClick = false;
   let lastBars = "";
   let barsTimer = 0;
+  let lastBackState = null;
 
   const isMobile = () => root.hasAttribute("data-gc-mobile");
   const view = () => root.getAttribute("data-gc-view");
@@ -108,6 +109,7 @@
     updateTabs();
     layoutChrome();
     reportBarsSoon();
+    reportBackState();
   }
 
   function membersToggle() {
@@ -118,6 +120,7 @@
   function setMembers(open) {
     if (open && page && !page.querySelector(MEMBERS)) press(membersToggle());
     root.toggleAttribute("data-gc-members", open);
+    reportBackState();
   }
 
   function setSettings(mode) {
@@ -125,6 +128,7 @@
     else root.removeAttribute("data-gc-settings");
     layoutChrome();
     reportBarsSoon();
+    reportBackState();
   }
 
   const dialogOpen = () =>
@@ -222,6 +226,7 @@
     syncAvatar();
     layoutChrome();
     reportBarsSoon();
+    reportBackState();
   }
 
   let scheduled = false;
@@ -506,6 +511,21 @@
     if (!press(clickable(close))) pressEscape();
   }
 
+  function canHandleBack() {
+    if (document.querySelector("[data-gc-sheet]") || root.hasAttribute("data-gc-layered")) return true;
+    if (settingsMode()) return true;
+    if (!isMobile()) return false;
+    return membersOpen() || view() === "chat";
+  }
+
+  function reportBackState() {
+    if (!port) return;
+    const canHandle = canHandleBack();
+    if (canHandle === lastBackState) return;
+    lastBackState = canHandle;
+    port.postMessage({ type: "backState", canHandle });
+  }
+
   function handleBack() {
     if (document.querySelector("[data-gc-sheet]") || root.hasAttribute("data-gc-layered")) {
       pressEscape();
@@ -615,7 +635,9 @@
     });
     port.onDisconnect.addListener(() => {
       port = null;
+      lastBackState = null;
     });
+    reportBackState();
   } catch (err) {
     console.warn("GeckoCord: native messaging unavailable", err);
   }
