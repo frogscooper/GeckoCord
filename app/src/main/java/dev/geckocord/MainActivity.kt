@@ -1,14 +1,19 @@
 package dev.geckocord
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -16,9 +21,13 @@ import android.util.Log
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.EditText
+import android.widget.ProgressBar
+import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -26,6 +35,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebResponse
 
 /** Embeds Discord web in GeckoView instead of Chromium WebView. */
 class MainActivity : Activity() {
@@ -46,11 +56,15 @@ class MainActivity : Activity() {
         private const val MOBILE_EXT_ID = "mobile@geckocord"
         private const val NATIVE_APP = "geckocord"
         private const val BACK_TIMEOUT_MS = 300L
+        private const val REQ_PERMISSIONS = 1001
+        private const val REQ_FILE_PICKER = 1002
+        private const val KEY_LAST_URL = "last_url"
         private val DISCORD_DARK = Color.rgb(0x1E, 0x1F, 0x22)
         private val CSS_RGB = Regex("""rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)""")
     }
 
     private lateinit var session: GeckoSession
+    private lateinit var geckoView: GeckoView
     private val handler = Handler(Looper.getMainLooper())
 
     private var port: WebExtension.Port? = null
@@ -61,20 +75,31 @@ class MainActivity : Activity() {
     private var backId = 0
     private var pendingBack: Runnable? = null
 
+    private var lastUrl: String = DISCORD_URL
+    private var pendingPermissionCallback: GeckoSession.PermissionDelegate.Callback? = null
+    private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
+    private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
+
     private var evalReceiver: BroadcastReceiver? = null
     private lateinit var statusSpacer: View
     private lateinit var navSpacer: View
+    private lateinit var progressBar: ProgressBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        val view = findViewById<GeckoView>(R.id.geckoview)
+        geckoView = findViewById(R.id.geckoview)
         statusSpacer = findViewById(R.id.status_spacer)
         navSpacer = findViewById(R.id.nav_spacer)
-        view.coverUntilFirstPaint(DISCORD_DARK)
+        progressBar = findViewById(R.id.progress_bar)
+        geckoView.coverUntilFirstPaint(DISCORD_DARK)
         setupEdgeToEdge(findViewById(R.id.root))
         applyBarColors(DISCORD_DARK, DISCORD_DARK)
+
+        lastUrl = discordDeepLink(intent)
+            ?: savedInstanceState?.getString(KEY_LAST_URL)
+            ?: DISCORD_URL
 
         val rt = runtime ?: GeckoRuntime.create(
             this,
@@ -93,10 +118,59 @@ class MainActivity : Activity() {
             .build()
 
         session = GeckoSession(sessionSettings)
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                progressBar.progress = 5
+                progressBar.visibility = View.VISIBLE
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                progressBar.progress = progress
+                if (progress >= 100) progressBar.visibility = View.GONE
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                progressBar.visibility = View.GONE
+            }
+        }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
                 this@MainActivity.canGoBack = canGoBack
                 updateBackCallback()
+            }
+
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean?
+            ) {
+                if (!url.isNullOrBlank() && isDiscordUrl(url)) lastUrl = url
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                val uri = request.uri
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW && !isDiscordUrl(uri)) {
+                    openExternal(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (!isAllowedInApp(uri)) {
+                    openExternal(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                if (isDiscordUrl(uri)) {
+                    session.loadUri(uri)
+                } else {
+                    openExternal(uri)
+                }
+                return null
             }
         }
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
@@ -113,18 +187,18 @@ class MainActivity : Activity() {
         }
         session.open(rt)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) registerEvalReceiver()
-        view.setSession(session)
+        geckoView.setSession(session)
 
         // Install the mobile layout extension before loading Discord so its
         // content scripts apply to the first page load.
         rt.webExtensionController.ensureBuiltIn(MOBILE_EXT_URI, MOBILE_EXT_ID).accept(
             { ext ->
                 if (ext != null) attachMessaging(ext)
-                session.loadUri(DISCORD_URL)
+                session.loadUri(lastUrl)
             },
             { e ->
                 Log.e(TAG, "Failed to install mobile layout extension", e)
-                session.loadUri(DISCORD_URL)
+                session.loadUri(lastUrl)
             }
         )
 
@@ -297,6 +371,55 @@ class MainActivity : Activity() {
         } else {
             moveTaskToBack(true)
         }
+    }
+
+    private fun discordDeepLink(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.dataString ?: return null
+        return if (isDiscordUrl(data)) data else null
+    }
+
+    private fun isDiscordUrl(url: String): Boolean {
+        val host = Uri.parse(url).host?.lowercase() ?: return false
+        return host == "discord.com" || host.endsWith(".discord.com") || host == "discord.gg"
+    }
+
+    /** Keep Discord, captcha, and non-http(s) internal schemes inside GeckoView. */
+    private fun isAllowedInApp(url: String): Boolean {
+        val uri = Uri.parse(url)
+        val scheme = uri.scheme?.lowercase() ?: return true
+        if (scheme != "http" && scheme != "https") return scheme == "about" || scheme == "data" || scheme == "blob"
+        val host = uri.host?.lowercase() ?: return true
+        return host == "discord.com" ||
+            host.endsWith(".discord.com") ||
+            host == "discord.gg" ||
+            host.endsWith(".discordapp.com") ||
+            host.endsWith(".hcaptcha.com") ||
+            host == "hcaptcha.com" ||
+            host.endsWith(".recaptcha.net") ||
+            host.endsWith(".cloudflare.com")
+    }
+
+    private fun openExternal(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to open external URL: $url", e)
+            Toast.makeText(this, "Could not open link", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val url = discordDeepLink(intent) ?: return
+        lastUrl = url
+        session.loadUri(url)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_LAST_URL, lastUrl)
     }
 
     /**
