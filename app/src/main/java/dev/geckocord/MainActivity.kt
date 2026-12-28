@@ -2,7 +2,7 @@ package dev.geckocord
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -16,8 +16,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
+import android.webkit.MimeTypeMap
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -59,6 +62,8 @@ class MainActivity : Activity() {
         private const val REQ_PERMISSIONS = 1001
         private const val REQ_FILE_PICKER = 1002
         private const val KEY_LAST_URL = "last_url"
+        private const val MAX_CRASH_RELOADS = 3
+        private const val CRASH_WINDOW_MS = 30_000L
         private val DISCORD_DARK = Color.rgb(0x1E, 0x1F, 0x22)
         private val CSS_RGB = Regex("""rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)""")
     }
@@ -79,6 +84,8 @@ class MainActivity : Activity() {
     private var pendingPermissionCallback: GeckoSession.PermissionDelegate.Callback? = null
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
+    private val openDialogs = mutableListOf<AlertDialog>()
+    private val crashTimes = ArrayDeque<Long>()
 
     private var evalReceiver: BroadcastReceiver? = null
     private lateinit var statusSpacer: View
@@ -97,7 +104,9 @@ class MainActivity : Activity() {
         setupEdgeToEdge(findViewById(R.id.root))
         applyBarColors(DISCORD_DARK, DISCORD_DARK)
 
-        lastUrl = discordDeepLink(intent)
+        // A recreated activity replays its original intent, so only honour a
+        // deep link on a fresh start; onNewIntent handles links after that.
+        lastUrl = (if (savedInstanceState == null) discordDeepLink(intent) else null)
             ?: savedInstanceState?.getString(KEY_LAST_URL)
             ?: DISCORD_URL
 
@@ -131,6 +140,7 @@ class MainActivity : Activity() {
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 progressBar.visibility = View.GONE
+                if (success) crashTimes.clear()
             }
         }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
@@ -153,11 +163,12 @@ class MainActivity : Activity() {
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
                 val uri = request.uri
-                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW && !isDiscordUrl(uri)) {
-                    openExternal(uri)
-                    return GeckoResult.fromValue(AllowOrDeny.DENY)
-                }
-                if (!isAllowedInApp(uri)) {
+                // Only hand real link clicks and new-window requests to the
+                // browser. Redirects and script navigations (OAuth logins that
+                // leave discord.com and come back) stay in the app.
+                val leavesApp = request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW ||
+                    (request.hasUserGesture && !request.isRedirect)
+                if (leavesApp && isExternalWebUrl(uri)) {
                     openExternal(uri)
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
@@ -165,12 +176,14 @@ class MainActivity : Activity() {
             }
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
-                if (isDiscordUrl(uri)) {
-                    session.loadUri(uri)
-                } else {
+                // GeckoView loads the new window itself, so don't call load here.
+                // We have one tab: open in-app links in it after this returns.
+                if (isExternalWebUrl(uri)) {
                     openExternal(uri)
+                } else if (isAllowedInApp(uri) && isWebUrl(uri)) {
+                    handler.post { if (!isDestroyed) session.loadUri(uri) }
                 }
-                return null
+                return GeckoResult.fromValue(null)
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
@@ -216,6 +229,7 @@ class MainActivity : Activity() {
                     callback.grant()
                     return
                 }
+                pendingPermissionCallback?.reject()
                 pendingPermissionCallback = callback
                 requestPermissions(missing.toTypedArray(), REQ_PERMISSIONS)
             }
@@ -231,8 +245,16 @@ class MainActivity : Activity() {
                     callback.reject()
                     return
                 }
-                val videoSource = video?.firstOrNull()
-                val audioSource = audio?.firstOrNull()
+                // Screen/window capture needs MediaProjection, which we don't
+                // wire up, so refuse it instead of labelling it "camera".
+                if (video?.any { it.source != GeckoSession.PermissionDelegate.MediaSource.SOURCE_CAMERA } == true ||
+                    audio?.any { it.source != GeckoSession.PermissionDelegate.MediaSource.SOURCE_MICROPHONE } == true
+                ) {
+                    callback.reject()
+                    return
+                }
+                val videoSource = video?.firstOrNull { it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_CAMERA }
+                val audioSource = audio?.firstOrNull { it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_MICROPHONE }
                 val parts = mutableListOf<String>()
                 if (audioSource != null) parts += "microphone"
                 if (videoSource != null) parts += "camera"
@@ -240,13 +262,14 @@ class MainActivity : Activity() {
                     callback.reject()
                     return
                 }
-                AlertDialog.Builder(this@MainActivity)
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
                     .setTitle("Allow ${parts.joinToString(" and ")}?")
                     .setMessage("Discord is requesting access to your ${parts.joinToString(" and ")}.")
                     .setPositiveButton("Allow") { _, _ -> callback.grant(videoSource, audioSource) }
                     .setNegativeButton("Deny") { _, _ -> callback.reject() }
                     .setOnCancelListener { callback.reject() }
-                    .show()
+                )
             }
         }
         session.promptDelegate = object : GeckoSession.PromptDelegate {
@@ -259,16 +282,15 @@ class MainActivity : Activity() {
                 pendingFilePrompt = prompt
                 pendingFileResult = result
 
-                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    val mime = prompt.mimeTypes?.singleOrNull()?.takeIf { it.isNotBlank() } ?: "*/*"
-                    type = mime
-                    if (!prompt.mimeTypes.isNullOrEmpty() && prompt.mimeTypes!!.size > 1) {
-                        type = "*/*"
-                        putExtra(Intent.EXTRA_MIME_TYPES, prompt.mimeTypes)
-                    }
-                    if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                val intent = if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.FOLDER) {
+                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                } else {
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        val mimes = acceptMimeTypes(prompt.mimeTypes)
+                        type = mimes.singleOrNull() ?: "*/*"
+                        if (mimes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimes.toTypedArray())
+                        if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
                 }
                 return try {
@@ -287,12 +309,13 @@ class MainActivity : Activity() {
                 prompt: GeckoSession.PromptDelegate.AlertPrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                AlertDialog.Builder(this@MainActivity)
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
                     .setTitle(prompt.title)
                     .setMessage(prompt.message)
                     .setPositiveButton(android.R.string.ok) { _, _ -> result.complete(prompt.dismiss()) }
                     .setOnCancelListener { result.complete(prompt.dismiss()) }
-                    .show()
+                )
                 return result
             }
 
@@ -301,7 +324,8 @@ class MainActivity : Activity() {
                 prompt: GeckoSession.PromptDelegate.ButtonPrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                AlertDialog.Builder(this@MainActivity)
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
                     .setTitle(prompt.title)
                     .setMessage(prompt.message)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -311,7 +335,7 @@ class MainActivity : Activity() {
                         result.complete(prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE))
                     }
                     .setOnCancelListener { result.complete(prompt.dismiss()) }
-                    .show()
+                )
                 return result
             }
 
@@ -323,7 +347,8 @@ class MainActivity : Activity() {
                 val input = EditText(this@MainActivity).apply {
                     setText(prompt.defaultValue ?: "")
                 }
-                AlertDialog.Builder(this@MainActivity)
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
                     .setTitle(prompt.title)
                     .setMessage(prompt.message)
                     .setView(input)
@@ -332,7 +357,7 @@ class MainActivity : Activity() {
                     }
                     .setNegativeButton(android.R.string.cancel) { _, _ -> result.complete(prompt.dismiss()) }
                     .setOnCancelListener { result.complete(prompt.dismiss()) }
-                    .show()
+                )
                 return result
             }
         }
@@ -551,6 +576,38 @@ class MainActivity : Activity() {
             host.endsWith(".cloudflare.com")
     }
 
+    private fun isWebUrl(url: String): Boolean {
+        val scheme = Uri.parse(url).scheme?.lowercase()
+        return scheme == "http" || scheme == "https"
+    }
+
+    private fun isExternalWebUrl(url: String): Boolean = isWebUrl(url) && !isAllowedInApp(url)
+
+    /** Track dialogs so onDestroy can dismiss them instead of leaking the window. */
+    private fun showDialog(builder: AlertDialog.Builder) {
+        val dialog = builder.create()
+        dialog.setOnDismissListener { openDialogs.remove(dialog) }
+        openDialogs.add(dialog)
+        dialog.show()
+    }
+
+    /** Turn accept entries like .png, image/png, or image wildcards into picker MIME types. */
+    private fun acceptMimeTypes(accept: Array<out String>?): List<String> {
+        val map = MimeTypeMap.getSingleton()
+        return accept.orEmpty()
+            .flatMap { it.split(",") }
+            .mapNotNull { entry ->
+                val e = entry.trim().lowercase()
+                when {
+                    e.isEmpty() -> null
+                    e.startsWith(".") -> map.getMimeTypeFromExtension(e.substring(1))
+                    e.contains("/") -> e
+                    else -> map.getMimeTypeFromExtension(e)
+                }
+            }
+            .distinct()
+    }
+
     private fun openExternal(url: String) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -560,37 +617,175 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Reload after a crash, but stop if the page crashed 3 times within 30s. */
     private fun recoverSession() {
         val rt = runtime ?: return
+        val now = SystemClock.elapsedRealtime()
+        while (crashTimes.isNotEmpty() && now - crashTimes.first() > CRASH_WINDOW_MS) crashTimes.removeFirst()
+        if (crashTimes.size >= MAX_CRASH_RELOADS) {
+            Log.w(TAG, "Gecko content process keeps crashing; not reloading")
+            showDialog(
+                AlertDialog.Builder(this)
+                    .setMessage("This page keeps crashing.")
+                    .setPositiveButton("Reload") { _, _ ->
+                        crashTimes.clear()
+                        if (!session.isOpen) session.open(rt)
+                        session.loadUri(lastUrl)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+            )
+            return
+        }
+        crashTimes.addLast(now)
         if (!session.isOpen) session.open(rt)
         session.loadUri(lastUrl)
     }
 
+    /**
+     * Save the response body ourselves: DownloadManager would re-fetch the URL
+     * without cookies and can't read blob: downloads.
+     */
     private fun enqueueDownload(response: WebResponse) {
-        val uri = try {
-            Uri.parse(response.uri)
+        val body = response.body
+        if (body == null) {
+            Toast.makeText(this, "Download failed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val name = downloadFilename(response)
+        val mime = header(response, "Content-Type")
+            ?.substringBefore(";")?.trim()?.takeIf { it.contains("/") }
+            ?: "application/octet-stream"
+        val app = applicationContext
+        Thread {
+            var saved = false
+            try {
+                saved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    saveToMediaStore(app, name, mime, body)
+                } else {
+                    saveToAppDownloads(app, name, body)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Download failed: $name", e)
+            } finally {
+                try {
+                    body.close()
+                } catch (_: Exception) {
+                }
+            }
+            val msg = if (saved) "Saved $name to Downloads" else "Download failed"
+            handler.post { Toast.makeText(app, msg, Toast.LENGTH_SHORT).show() }
+        }.start()
+    }
+
+    private fun header(response: WebResponse, name: String): String? =
+        response.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
+    private fun downloadFilename(response: WebResponse): String {
+        val cd = header(response, "Content-Disposition")
+        val fromHeader = cd?.let { contentDispositionFilename(it) }
+        val fromUrl = try {
+            Uri.parse(response.uri).lastPathSegment
         } catch (_: Exception) {
-            return
+            null
         }
-        val scheme = uri.scheme?.lowercase()
-        if (scheme != "http" && scheme != "https") {
-            openExternal(response.uri)
-            return
+        val raw = fromHeader ?: fromUrl?.takeIf { it.isNotBlank() } ?: "download"
+        val clean = raw
+            .replace("..", "")
+            .filter { it != '/' && it != '\\' && !it.isISOControl() }
+            .trim()
+        return clean.ifBlank { "download" }
+    }
+
+    /** filename*=UTF-8''... wins over filename="..." / filename=... */
+    private fun contentDispositionFilename(cd: String): String? {
+        Regex("""filename\*\s*=\s*([^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.let { m ->
+            val v = m.groupValues[1].trim().trim('"')
+            val parts = v.split("'", limit = 3)
+            val decoded = if (parts.size == 3) {
+                val charset = parts[0].ifBlank { "UTF-8" }
+                try {
+                    percentDecode(parts[2], charset)
+                } catch (_: Exception) {
+                    percentDecode(parts[2], "UTF-8")
+                }
+            } else {
+                v
+            }
+            if (decoded.isNotBlank()) return decoded
         }
+        Regex("""filename\s*=\s*("(?:[^"\\]|\\.)*"|[^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.let { m ->
+            val v = m.groupValues[1].trim().removeSurrounding("\"").replace("\\\"", "\"").trim()
+            if (v.isNotBlank()) return v
+        }
+        return null
+    }
+
+    /** Percent-decode without treating '+' as a space. */
+    private fun percentDecode(value: String, charset: String): String {
+        val bytes = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
+            if (c == '%' && i + 2 < value.length) {
+                val b = value.substring(i + 1, i + 3).toIntOrNull(16)
+                if (b != null) {
+                    bytes.write(b)
+                    i += 3
+                    continue
+                }
+            }
+            bytes.write(c.toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+        return String(bytes.toByteArray(), java.nio.charset.Charset.forName(charset))
+    }
+
+    private fun saveToMediaStore(app: Context, name: String, mime: String, body: java.io.InputStream): Boolean {
+        val resolver = app.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
         try {
-            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val req = DownloadManager.Request(uri)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            val fileName = uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "download"
-            req.setTitle(fileName)
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-            response.headers["content-type"]?.let { req.setMimeType(it) }
-            dm.enqueue(req)
-            Toast.makeText(this, "Downloading $fileName…", Toast.LENGTH_SHORT).show()
+            val out = resolver.openOutputStream(uri) ?: throw java.io.IOException("no output stream")
+            out.use { body.copyTo(it) }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return true
         } catch (e: Exception) {
-            Log.w(TAG, "DownloadManager failed, falling back to browser", e)
-            openExternal(response.uri)
+            resolver.delete(uri, null, null)
+            throw e
         }
+    }
+
+    /** API 26-28: app-specific downloads dir needs no storage permission. */
+    private fun saveToAppDownloads(app: Context, name: String, body: java.io.InputStream): Boolean {
+        val dir = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return false
+        dir.mkdirs()
+        val file = uniqueFile(dir, name)
+        try {
+            file.outputStream().use { body.copyTo(it) }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+        return true
+    }
+
+    private fun uniqueFile(dir: java.io.File, name: String): java.io.File {
+        var file = java.io.File(dir, name)
+        if (!file.exists()) return file
+        val base = name.substringBeforeLast(".", name)
+        val ext = name.substringAfterLast(".", "")
+        var i = 1
+        while (file.exists()) {
+            file = java.io.File(dir, if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext")
+            i++
+        }
+        return file
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -638,11 +833,13 @@ class MainActivity : Activity() {
         }
         val clip = data.clipData
         val single = data.data
+        val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
         when {
-            clip != null && clip.itemCount > 0 -> {
+            clip != null && clip.itemCount > 0 && multiple -> {
                 val uris = Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
                 result.complete(prompt.confirm(this, uris))
             }
+            clip != null && clip.itemCount > 0 -> result.complete(prompt.confirm(this, clip.getItemAt(0).uri))
             single != null -> result.complete(prompt.confirm(this, single))
             else -> result.complete(prompt.dismiss())
         }
@@ -680,6 +877,10 @@ class MainActivity : Activity() {
         pendingFileResult?.complete(pendingFilePrompt?.dismiss())
         pendingFilePrompt = null
         pendingFileResult = null
+        pendingPermissionCallback?.reject()
+        pendingPermissionCallback = null
+        openDialogs.toList().forEach { it.dismiss() }
+        openDialogs.clear()
         session.close()
         super.onDestroy()
     }
