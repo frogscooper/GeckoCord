@@ -16,6 +16,8 @@ import android.util.Log
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -38,7 +40,7 @@ class MainActivity : Activity() {
         // the desktop client and make it phone-friendly with the built-in
         // "mobile" extension (assets/mobile/).
         private const val DESKTOP_UA =
-            "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+            "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
 
         private const val MOBILE_EXT_URI = "resource://android/assets/mobile/"
         private const val MOBILE_EXT_ID = "mobile@geckocord"
@@ -53,6 +55,9 @@ class MainActivity : Activity() {
 
     private var port: WebExtension.Port? = null
     private var canGoBack = false
+    private var pageCanHandleBack = false
+    private var backCallback: OnBackInvokedCallback? = null
+    private var backCallbackRegistered = false
     private var backId = 0
     private var pendingBack: Runnable? = null
 
@@ -91,6 +96,7 @@ class MainActivity : Activity() {
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
                 this@MainActivity.canGoBack = canGoBack
+                updateBackCallback()
             }
         }
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
@@ -132,6 +138,10 @@ class MainActivity : Activity() {
                 val json = message as? JSONObject ?: return
                 when (json.optString("type")) {
                     "backResult" -> if (json.optInt("id") == backId) resolveBack(json.optBoolean("handled"))
+                    "backState" -> {
+                        pageCanHandleBack = json.optBoolean("canHandle")
+                        updateBackCallback()
+                    }
                     "evalResult" -> json.optString("result").chunked(3000).forEach { Log.i(EVAL_TAG, it) }
                     "bars" -> {
                         val top = parseCssColor(json.optString("top")) ?: return
@@ -142,7 +152,11 @@ class MainActivity : Activity() {
             }
 
             override fun onDisconnect(port: WebExtension.Port) {
-                if (this@MainActivity.port === port) this@MainActivity.port = null
+                if (this@MainActivity.port === port) {
+                    this@MainActivity.port = null
+                    pageCanHandleBack = false
+                    updateBackCallback()
+                }
             }
         }
         session.webExtensionController.setMessageDelegate(
@@ -151,6 +165,7 @@ class MainActivity : Activity() {
                 override fun onConnect(port: WebExtension.Port) {
                     port.setDelegate(portDelegate)
                     this@MainActivity.port = port
+                    updateBackCallback()
                 }
             },
             NATIVE_APP
@@ -162,9 +177,12 @@ class MainActivity : Activity() {
      * with spacers instead, so the bars can take the colour of the page edge.
      * The bottom spacer also tracks the keyboard, keeping the composer visible.
      */
+    @Suppress("DEPRECATION")
     private fun setupEdgeToEdge(root: View) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        window.setDecorFitsSystemWindows(false)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.setDecorFitsSystemWindows(false)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         root.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -221,11 +239,36 @@ class MainActivity : Activity() {
     }
 
     /**
+     * Android 13+ (and mandatory for targetSdk 36 on Android 16): register the
+     * predictive back callback only while the page or browser history can handle
+     * back, so the system can animate back-to-home when on the channel list.
+     */
+    private fun updateBackCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val shouldIntercept = if (port != null) pageCanHandleBack else canGoBack
+        val cb = backCallback ?: OnBackInvokedCallback { dispatchBack() }.also { backCallback = it }
+        if (shouldIntercept && !backCallbackRegistered) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+            backCallbackRegistered = true
+        } else if (!shouldIntercept && backCallbackRegistered) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+            backCallbackRegistered = false
+        }
+    }
+
+    /**
      * Back: let the page handle it first (close a sheet, modal, settings page or
      * member list, or go from a chat back to the channel list). If it doesn't, leave the app.
      */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        dispatchBack()
+    }
+
+    private fun dispatchBack() {
         if (pendingBack != null) return
         val p = port ?: return fallbackBack()
         backId++
@@ -279,6 +322,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallbackRegistered) {
+            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            backCallbackRegistered = false
+        }
         evalReceiver?.let { unregisterReceiver(it) }
         pendingBack?.let { handler.removeCallbacks(it) }
         session.close()
