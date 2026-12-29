@@ -31,5 +31,4 @@ android {
 
 dependencies {
     implementation("org.mozilla.geckoview:geckoview:162.0.20261218144139")
-    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 }
