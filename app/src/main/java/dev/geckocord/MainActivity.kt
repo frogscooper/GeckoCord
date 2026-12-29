@@ -2,6 +2,7 @@ package dev.geckocord
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PictureInPictureParams
 import android.content.ContentValues
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -9,10 +10,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +25,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
+import android.util.Rational
 import android.webkit.MimeTypeMap
 import android.view.View
 import android.view.WindowInsets
@@ -87,6 +93,10 @@ class MainActivity : Activity() {
     private val pendingSharedUris = mutableListOf<Uri>()
     private var pendingSharedText: String? = null
     private var awaitingSessionToken = false
+    private var inVoiceCall = false
+    private var isUnlocked = false
+    private var lockPromptShowing = false
+    private var biometricCancel: CancellationSignal? = null
     private var pendingPermissionCallback: GeckoSession.PermissionDelegate.Callback? = null
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
@@ -471,7 +481,9 @@ class MainActivity : Activity() {
                         updateBackCallback()
                     }
                     "voiceState" -> {
-                        if (json.optBoolean("active")) {
+                        val active = json.optBoolean("active")
+                        inVoiceCall = active
+                        if (active) {
                             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
                                 PackageManager.PERMISSION_GRANTED
                             ) {
@@ -1127,7 +1139,99 @@ class MainActivity : Activity() {
         evalReceiver = receiver
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (prefs.biometricLockEnabled && !isUnlocked && !isInPictureInPictureMode) {
+            geckoView.visibility = View.INVISIBLE
+            promptBiometricUnlock()
+        } else {
+            geckoView.visibility = View.VISIBLE
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !isInPictureInPictureMode) {
+            isUnlocked = false
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (inVoiceCall && prefs.pipEnabled && !isInPictureInPictureMode) {
+            try {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .build()
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to enter PiP", e)
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val barVis = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+        statusSpacer.visibility = barVis
+        navSpacer.visibility = barVis
+        if (isInPictureInPictureMode) progressBar.visibility = View.GONE
+    }
+
+    @Suppress("DEPRECATION")
+    private fun promptBiometricUnlock() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || lockPromptShowing) return
+        lockPromptShowing = true
+        val cancel = CancellationSignal()
+        biometricCancel = cancel
+        val builder = BiometricPrompt.Builder(this)
+            .setTitle("Unlock GeckoCord")
+            .setSubtitle("Verify your identity to view Discord")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            builder.setDeviceCredentialAllowed(true)
+        } else {
+            builder.setNegativeButton("Exit", mainExecutor) { _, _ ->
+                lockPromptShowing = false
+                moveTaskToBack(true)
+            }
+        }
+        builder.build().authenticate(
+            cancel,
+            mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    lockPromptShowing = false
+                    biometricCancel = null
+                    isUnlocked = true
+                    geckoView.visibility = View.VISIBLE
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    lockPromptShowing = false
+                    biometricCancel = null
+                    if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS ||
+                        errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE ||
+                        errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT
+                    ) {
+                        isUnlocked = true
+                        geckoView.visibility = View.VISIBLE
+                    } else {
+                        moveTaskToBack(true)
+                    }
+                }
+            }
+        )
+    }
+
     override fun onDestroy() {
+        biometricCancel?.cancel()
+        biometricCancel = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallbackRegistered) {
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
             backCallbackRegistered = false
