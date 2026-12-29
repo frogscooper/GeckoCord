@@ -265,6 +265,13 @@
           `<button type="button" data-tab="${key}"><span class="gc-icon">${ICONS[key]}</span><span class="gc-label">${label}</span></button>`
       ).join("");
       tabs.addEventListener("click", onTab);
+      tabs.addEventListener("contextmenu", (e) => {
+        const b = e.target instanceof Element && e.target.closest('button[data-tab="you"]');
+        if (!b || !port) return;
+        e.preventDefault();
+        e.stopPropagation();
+        port.postMessage({ type: "openSettings" });
+      });
       document.body.appendChild(tabs);
       updateTabs();
     }
@@ -616,11 +623,27 @@
     }, 280);
   }
 
+  function applyCustomCss(css) {
+    let style = document.getElementById("gc-custom-css");
+    if (!css || !css.trim()) {
+      if (style) style.remove();
+      return;
+    }
+    if (!style) {
+      style = document.createElement("style");
+      style.id = "gc-custom-css";
+      (document.head || root).appendChild(style);
+    }
+    if (style.textContent !== css) style.textContent = css;
+  }
+
   try {
     port = browser.runtime.connectNative("geckocord");
     port.onMessage.addListener((msg) => {
       if (msg && msg.type === "back") {
         port.postMessage({ type: "backResult", id: msg.id, handled: handleBack() });
+      } else if (msg && msg.type === "config") {
+        if (typeof msg.customCss === "string") applyCustomCss(msg.customCss);
       } else if (msg && msg.type === "eval") {
         // Debug builds only (the app forwards these solely when debuggable).
         let result;
