@@ -396,6 +396,7 @@ class MainActivity : Activity() {
                 }
             }
         }
+        GatewayService.sync(this)
     }
 
     private fun resolvedUserAgent(): String? = when (prefs.userAgentMode) {
