@@ -119,7 +119,10 @@ class MainActivity : Activity() {
                 .javaScriptEnabled(true)
                 .consoleOutput(true)
                 .build()
-        ).also { runtime = it }
+        ).also {
+            it.webNotificationDelegate = WebNotificationHandler(this)
+            runtime = it
+        }
 
         val sessionSettings = GeckoSessionSettings.Builder()
             .apply {
@@ -423,6 +426,17 @@ class MainActivity : Activity() {
                     "backState" -> {
                         pageCanHandleBack = json.optBoolean("canHandle")
                         updateBackCallback()
+                    }
+                    "voiceState" -> {
+                        if (json.optBoolean("active")) {
+                            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            ) {
+                                VoiceService.start(this@MainActivity)
+                            }
+                        } else {
+                            VoiceService.stop(this@MainActivity)
+                        }
                     }
                     "openSettings" -> openSettings()
                     "evalResult" -> json.optString("result").chunked(3000).forEach { Log.i(EVAL_TAG, it) }
@@ -938,6 +952,7 @@ class MainActivity : Activity() {
         pendingPermissionCallback = null
         openDialogs.toList().forEach { it.dismiss() }
         openDialogs.clear()
+        if (isFinishing) VoiceService.stop(this)
         session.close()
         super.onDestroy()
     }
