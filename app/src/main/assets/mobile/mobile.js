@@ -677,6 +677,29 @@
     }
   }
 
+  function navigateInApp(rawUrl) {
+    if (!rawUrl) return false;
+    let target;
+    try {
+      target = new URL(rawUrl, location.href);
+    } catch (_err) {
+      return false;
+    }
+    if (target.origin !== location.origin) return false;
+    const next = target.pathname + target.search + target.hash;
+    if (settingsMode()) closeSettings();
+    setMembers(false);
+    if (location.pathname + location.search + location.hash !== next) {
+      history.pushState({}, "", next);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      syncRoute();
+    }
+    if (/^\/channels\/(@me|\d+)\/\d+/.test(target.pathname)) {
+      setView("chat");
+    }
+    return true;
+  }
+
   try {
     port = browser.runtime.connectNative("geckocord");
     port.onMessage.addListener((msg) => {
@@ -684,6 +707,8 @@
         port.postMessage({ type: "backResult", id: msg.id, handled: handleBack() });
       } else if (msg && msg.type === "config") {
         if (typeof msg.customCss === "string") applyCustomCss(msg.customCss);
+      } else if (msg && msg.type === "navigate") {
+        if (typeof msg.url === "string") navigateInApp(msg.url);
       } else if (msg && msg.type === "disconnectVoice") {
         disconnectVoice();
       } else if (msg && msg.type === "toggleMute") {
