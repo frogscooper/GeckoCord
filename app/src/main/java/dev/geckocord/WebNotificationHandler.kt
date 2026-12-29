@@ -67,7 +67,7 @@ class WebNotificationHandler(context: Context) : WebNotificationDelegate {
     }
 
     private fun notificationId(notification: WebNotification): Int {
-        val key = notification.tag?.takeIf { it.isNotBlank() } ?: "${notification.title}:${notification.text}"
+        val key = notification.tag.takeIf { it.isNotBlank() } ?: "${notification.title}:${notification.text}"
         return BASE_NOTIFICATION_ID + (key.hashCode() and 0x7FFF)
     }
 
