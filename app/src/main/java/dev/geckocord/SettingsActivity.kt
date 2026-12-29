@@ -218,6 +218,48 @@ class SettingsActivity : Activity() {
         })
         root.addView(privacyCard)
 
+        // Security & Android integration section
+        val securityCard = makeCard(px)
+        securityCard.addView(makeSectionTitle("Security & Calls"))
+        securityCard.addView(Switch(this).apply {
+            text = "Biometric / PIN app lock"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.biometricLockEnabled
+            setOnCheckedChangeListener { _, checked -> prefs.biometricLockEnabled = checked }
+        })
+        securityCard.addView(Switch(this).apply {
+            text = "Auto Picture-in-Picture during calls"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.pipEnabled
+            setOnCheckedChangeListener { _, checked -> prefs.pipEnabled = checked }
+        })
+        root.addView(securityCard)
+
+        // UnifiedPush section (low-battery alternative to GatewayService)
+        val upCard = makeCard(px)
+        upCard.addView(makeSectionTitle("UnifiedPush (optional)"))
+        val upStatus = makeMutedText(
+            if (prefs.unifiedPushEndpoint.isNotBlank()) "Registered with distributor."
+            else "Requires a UnifiedPush distributor app (e.g. ntfy, Sunup)."
+        )
+        upCard.addView(Switch(this).apply {
+            text = "Enable UnifiedPush connector"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.unifiedPushEnabled
+            setOnCheckedChangeListener { _, checked ->
+                prefs.unifiedPushEnabled = checked
+                if (checked) {
+                    UnifiedPushReceiver.register(this@SettingsActivity)
+                    upStatus.text = "Registration broadcast sent."
+                } else {
+                    UnifiedPushReceiver.unregister(this@SettingsActivity)
+                    upStatus.text = "Unregistered."
+                }
+            }
+        })
+        upCard.addView(upStatus)
+        root.addView(upCard)
+
         // User-Agent section
         val uaCard = makeCard(px)
         uaCard.addView(makeSectionTitle("User-Agent"))
