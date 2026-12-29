@@ -86,6 +86,7 @@ class MainActivity : Activity() {
     private var notificationHandler: WebNotificationHandler? = null
     private val pendingSharedUris = mutableListOf<Uri>()
     private var pendingSharedText: String? = null
+    private var awaitingSessionToken = false
     private var pendingPermissionCallback: GeckoSession.PermissionDelegate.Callback? = null
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
@@ -443,7 +444,13 @@ class MainActivity : Activity() {
     private fun pushConfig() {
         val p = port ?: return
         try {
-            p.postMessage(JSONObject().put("type", "config").put("customCss", prefs.customCss))
+            p.postMessage(
+                JSONObject()
+                    .put("type", "config")
+                    .put("presetsCss", CssPresets.build(prefs))
+                    .put("customCss", prefs.customCss)
+                    .put("blockTelemetry", prefs.blockTelemetry)
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to push config", e)
         }
@@ -479,6 +486,19 @@ class MainActivity : Activity() {
                         }
                     }
                     "openSettings" -> openSettings()
+                    "sessionTokenResult" -> {
+                        if (!awaitingSessionToken) return
+                        awaitingSessionToken = false
+                        val token = json.optString("token").trim()
+                        if (token.isNotEmpty()) {
+                            prefs.gatewayToken = token
+                            prefs.pushEnabled = true
+                            GatewayService.sync(this@MainActivity)
+                            Toast.makeText(this@MainActivity, "Session token saved & encrypted", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "Could not read session token", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                     "evalResult" -> json.optString("result").chunked(3000).forEach { Log.i(EVAL_TAG, it) }
                     "bars" -> {
                         val top = parseCssColor(json.optString("top")) ?: return
@@ -701,10 +721,11 @@ class MainActivity : Activity() {
     }
 
     private fun openExternal(url: String) {
+        val target = if (prefs.stripTrackingParams) UrlSanitizer.stripTracking(url) else url
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to open external URL: $url", e)
+            Log.w(TAG, "Failed to open external URL: $target", e)
             Toast.makeText(this, "Could not open link", Toast.LENGTH_SHORT).show()
         }
     }
@@ -1011,11 +1032,41 @@ class MainActivity : Activity() {
             val rt = runtime ?: return
             val clearCache = data?.getBooleanExtra(SettingsActivity.EXTRA_CLEAR_CACHE, false) == true
             val syncMod = data?.getBooleanExtra(SettingsActivity.EXTRA_SYNC_MOD, false) == true
+            val updateMod = data?.getBooleanExtra(SettingsActivity.EXTRA_UPDATE_MOD, false) == true
+            val sideloadUrl = data?.getStringExtra(SettingsActivity.EXTRA_SIDELOAD_MOD_URL)
+            val grabToken = data?.getBooleanExtra(SettingsActivity.EXTRA_GRAB_SESSION_TOKEN, false) == true
             val needsReload = data?.getBooleanExtra(SettingsActivity.EXTRA_NEEDS_RELOAD, false) == true
-            if (syncMod) {
+            var asyncModOp = false
+
+            if (!sideloadUrl.isNullOrBlank()) {
+                asyncModOp = true
+                Toast.makeText(this, "Downloading extension…", Toast.LENGTH_SHORT).show()
+                ModManager.installFromUrl(this, rt, prefs, sideloadUrl) { status ->
+                    Toast.makeText(this, status, Toast.LENGTH_LONG).show()
+                    if (needsReload) recreate()
+                }
+            } else if (updateMod && prefs.clientMod != Prefs.ClientMod.NONE) {
+                asyncModOp = true
+                Toast.makeText(this, "Updating ${prefs.clientMod.label}…", Toast.LENGTH_SHORT).show()
+                ModManager.installLatest(this, rt, prefs, prefs.clientMod) { status ->
+                    Toast.makeText(this, status, Toast.LENGTH_LONG).show()
+                    if (needsReload) recreate()
+                }
+            } else if (syncMod) {
+                asyncModOp = true
                 ModManager.syncSelectedMod(this, rt, prefs) { status ->
                     Toast.makeText(this, status, Toast.LENGTH_SHORT).show()
                     if (needsReload) recreate()
+                }
+            }
+
+            if (grabToken) {
+                val p = port
+                if (p != null) {
+                    awaitingSessionToken = true
+                    p.postMessage(JSONObject().put("type", "readSessionToken"))
+                } else {
+                    Toast.makeText(this, "Wait for Discord to finish loading first", Toast.LENGTH_SHORT).show()
                 }
             }
             if (clearCache) {
@@ -1024,7 +1075,7 @@ class MainActivity : Activity() {
                     { Log.w(TAG, "Failed to clear cache", it) }
                 )
             }
-            if (needsReload && !syncMod) {
+            if (needsReload && !asyncModOp) {
                 recreate()
             }
             return
