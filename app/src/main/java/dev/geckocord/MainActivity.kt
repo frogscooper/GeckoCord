@@ -61,6 +61,7 @@ class MainActivity : Activity() {
         private const val BACK_TIMEOUT_MS = 300L
         private const val REQ_PERMISSIONS = 1001
         private const val REQ_FILE_PICKER = 1002
+        private const val REQ_SETTINGS = 1003
         private const val KEY_LAST_URL = "last_url"
         private const val MAX_CRASH_RELOADS = 3
         private const val CRASH_WINDOW_MS = 30_000L
@@ -68,6 +69,7 @@ class MainActivity : Activity() {
         private val CSS_RGB = Regex("""rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)""")
     }
 
+    private lateinit var prefs: Prefs
     private lateinit var session: GeckoSession
     private lateinit var geckoView: GeckoView
     private val handler = Handler(Looper.getMainLooper())
@@ -94,6 +96,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
         setContentView(R.layout.activity_main)
 
         geckoView = findViewById(R.id.geckoview)
@@ -119,7 +122,9 @@ class MainActivity : Activity() {
         ).also { runtime = it }
 
         val sessionSettings = GeckoSessionSettings.Builder()
-            .userAgentOverride(DESKTOP_UA)
+            .apply {
+                resolvedUserAgent()?.let { userAgentOverride(it) }
+            }
             // Lay out at device width (honouring <meta viewport>) rather than a
             // 980px desktop canvas.
             .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
@@ -378,8 +383,35 @@ class MainActivity : Activity() {
             }
         )
 
-        // Future: runtime!!.webExtensionController.ensureBuiltIn(
-        //     "resource://android/assets/vencord/", "vencord@geckocord")
+        if (prefs.clientMod != Prefs.ClientMod.NONE || prefs.installedModId != null) {
+            ModManager.syncSelectedMod(rt, prefs) { status -> Log.i(TAG, status) }
+        }
+        if (prefs.checkUpdatesOnLaunch) {
+            UpdateChecker.check(this) { res ->
+                if (res is UpdateChecker.Result.UpdateAvailable) {
+                    Toast.makeText(this, "GeckoCord ${res.version} available", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun resolvedUserAgent(): String? = when (prefs.userAgentMode) {
+        Prefs.UserAgentMode.DESKTOP_MOBILE_LAYOUT -> DESKTOP_UA
+        Prefs.UserAgentMode.MOBILE_RAW -> null
+        Prefs.UserAgentMode.CUSTOM -> prefs.customUserAgent.takeIf { it.isNotBlank() } ?: DESKTOP_UA
+    }
+
+    private fun pushConfig() {
+        val p = port ?: return
+        try {
+            p.postMessage(JSONObject().put("type", "config").put("customCss", prefs.customCss))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to push config", e)
+        }
+    }
+
+    private fun openSettings() {
+        startActivityForResult(Intent(this, SettingsActivity::class.java), REQ_SETTINGS)
     }
 
     private fun attachMessaging(ext: WebExtension) {
@@ -392,6 +424,7 @@ class MainActivity : Activity() {
                         pageCanHandleBack = json.optBoolean("canHandle")
                         updateBackCallback()
                     }
+                    "openSettings" -> openSettings()
                     "evalResult" -> json.optString("result").chunked(3000).forEach { Log.i(EVAL_TAG, it) }
                     "bars" -> {
                         val top = parseCssColor(json.optString("top")) ?: return
@@ -416,6 +449,7 @@ class MainActivity : Activity() {
                     port.setDelegate(portDelegate)
                     this@MainActivity.port = port
                     updateBackCallback()
+                    pushConfig()
                 }
             },
             NATIVE_APP
@@ -820,6 +854,29 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SETTINGS) {
+            pushConfig()
+            val rt = runtime ?: return
+            val clearCache = data?.getBooleanExtra(SettingsActivity.EXTRA_CLEAR_CACHE, false) == true
+            val syncMod = data?.getBooleanExtra(SettingsActivity.EXTRA_SYNC_MOD, false) == true
+            val needsReload = data?.getBooleanExtra(SettingsActivity.EXTRA_NEEDS_RELOAD, false) == true
+            if (syncMod) {
+                ModManager.syncSelectedMod(rt, prefs) { status ->
+                    Toast.makeText(this, status, Toast.LENGTH_SHORT).show()
+                    if (needsReload) recreate()
+                }
+            }
+            if (clearCache) {
+                rt.storageController.clearData(org.mozilla.geckoview.StorageController.ClearFlags.ALL_CACHES).accept(
+                    { Toast.makeText(this, "Cache cleared", Toast.LENGTH_SHORT).show() },
+                    { Log.w(TAG, "Failed to clear cache", it) }
+                )
+            }
+            if (needsReload && !syncMod) {
+                recreate()
+            }
+            return
+        }
         if (requestCode != REQ_FILE_PICKER) return
         val prompt = pendingFilePrompt
         val result = pendingFileResult
