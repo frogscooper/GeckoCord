@@ -8,22 +8,38 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 
 /**
  * Keeps GeckoCord alive as a microphone foreground service while connected to
- * a Discord voice channel, so audio survives backgrounding and screen lock.
+ * a Discord voice channel, manages communication audio focus & speaker routing,
+ * and exposes Mute / Deafen / Speaker / Disconnect notification controls.
  */
 class VoiceService : Service() {
     companion object {
         private const val CHANNEL_ID = "voice_call"
         private const val NOTIFICATION_ID = 4201
         private const val ACTION_STOP = "dev.geckocord.VOICE_STOP"
-        const val EXTRA_DISCONNECT_VOICE = "dev.geckocord.DISCONNECT_VOICE"
+        private const val ACTION_MUTE = "dev.geckocord.VOICE_MUTE"
+        private const val ACTION_DEAFEN = "dev.geckocord.VOICE_DEAFEN"
+        private const val ACTION_TOGGLE_SPEAKER = "dev.geckocord.VOICE_SPEAKER"
 
-        fun start(context: Context) {
+        const val EXTRA_DISCONNECT_VOICE = "dev.geckocord.DISCONNECT_VOICE"
+        const val EXTRA_VOICE_ACTION = "dev.geckocord.VOICE_ACTION"
+        const val VOICE_ACTION_MUTE = "mute"
+        const val VOICE_ACTION_DEAFEN = "deafen"
+        private const val EXTRA_MUTED = "muted"
+        private const val EXTRA_DEAFENED = "deafened"
+
+        fun start(context: Context, muted: Boolean = false, deafened: Boolean = false) {
             val intent = Intent(context, VoiceService::class.java)
+                .putExtra(EXTRA_MUTED, muted)
+                .putExtra(EXTRA_DEAFENED, deafened)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -36,19 +52,57 @@ class VoiceService : Service() {
         }
     }
 
+    private lateinit var audioManager: AudioManager
+    private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    private var focusRequest: AudioFocusRequest? = null
+    private var audioConfigured = false
+    private var speakerOn = false
+    private var muted = false
+    private var deafened = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            startActivity(
-                Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(EXTRA_DISCONNECT_VOICE, true)
-            )
-            stopSelf()
-            return START_NOT_STICKY
-        }
+    override fun onCreate() {
+        super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(EXTRA_DISCONNECT_VOICE, true)
+                )
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_MUTE -> {
+                sendVoiceAction(VOICE_ACTION_MUTE)
+                muted = !muted
+                refreshNotification()
+                return START_NOT_STICKY
+            }
+            ACTION_DEAFEN -> {
+                sendVoiceAction(VOICE_ACTION_DEAFEN)
+                deafened = !deafened
+                refreshNotification()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_SPEAKER -> {
+                setSpeaker(!speakerOn)
+                refreshNotification()
+                return START_NOT_STICKY
+            }
+        }
+
+        if (intent != null) {
+            if (intent.hasExtra(EXTRA_MUTED)) muted = intent.getBooleanExtra(EXTRA_MUTED, muted)
+            if (intent.hasExtra(EXTRA_DEAFENED)) deafened = intent.getBooleanExtra(EXTRA_DEAFENED, deafened)
+        }
+        acquireCommunicationAudio()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             startForeground(
@@ -60,6 +114,79 @@ class VoiceService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         return START_NOT_STICKY
+    }
+
+    private fun sendVoiceAction(action: String) {
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_VOICE_ACTION, action)
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireCommunicationAudio() {
+        if (audioConfigured) return
+        previousAudioMode = audioManager.mode
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .build()
+            audioManager.requestAudioFocus(req)
+            focusRequest = req
+        } else {
+            audioManager.requestAudioFocus(
+                null,
+                AudioManager.STREAM_VOICE_CALL,
+                AudioManager.AUDIOFOCUS_GAIN
+            )
+        }
+        audioConfigured = true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setSpeaker(enabled: Boolean) {
+        speakerOn = enabled
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (enabled) {
+                val speaker = audioManager.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (speaker != null) audioManager.setCommunicationDevice(speaker)
+            } else {
+                audioManager.clearCommunicationDevice()
+            }
+        } else {
+            audioManager.isSpeakerphoneOn = enabled
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun releaseCommunicationAudio() {
+        if (!audioConfigured) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            audioManager.clearCommunicationDevice()
+        } else {
+            audioManager.isSpeakerphoneOn = false
+        }
+        audioManager.mode = previousAudioMode
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            focusRequest = null
+        } else {
+            audioManager.abandonAudioFocus(null)
+        }
+        audioConfigured = false
+    }
+
+    private fun refreshNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification())
     }
 
     private fun ensureChannel() {
@@ -77,6 +204,14 @@ class VoiceService : Service() {
         nm.createNotificationChannel(channel)
     }
 
+    private fun serviceActionIntent(requestCode: Int, action: String): PendingIntent =
+        PendingIntent.getService(
+            this,
+            requestCode,
+            Intent(this, VoiceService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
     private fun buildNotification(): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
@@ -84,12 +219,12 @@ class VoiceService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, VoiceService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
+        val statusParts = mutableListOf<String>()
+        if (deafened) statusParts += "Deafened"
+        else if (muted) statusParts += "Muted"
+        if (speakerOn) statusParts += "Speaker"
+        val statusText = if (statusParts.isEmpty()) "Tap to return to the call" else statusParts.joinToString(" • ")
+
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -99,10 +234,36 @@ class VoiceService : Service() {
         return builder
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("GeckoCord voice connected")
-            .setContentText("Tap to return to the call")
+            .setContentText(statusText)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(Notification.Action.Builder(null, "Stop", stopIntent).build())
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (muted) "Unmute" else "Mute",
+                    serviceActionIntent(2, ACTION_MUTE)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (speakerOn) "Earpiece" else "Speaker",
+                    serviceActionIntent(3, ACTION_TOGGLE_SPEAKER)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Stop",
+                    serviceActionIntent(1, ACTION_STOP)
+                ).build()
+            )
             .build()
+    }
+
+    override fun onDestroy() {
+        releaseCommunicationAudio()
+        super.onDestroy()
     }
 }
