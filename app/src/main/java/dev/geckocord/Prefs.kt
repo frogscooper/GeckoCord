@@ -52,6 +52,18 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_CHECK_UPDATES, false)
         set(value) = sp.edit().putBoolean(KEY_CHECK_UPDATES, value).apply()
 
+    var pushEnabled: Boolean
+        get() = sp.getBoolean(KEY_PUSH_ENABLED, false)
+        set(value) = sp.edit().putBoolean(KEY_PUSH_ENABLED, value).apply()
+
+    var gatewayToken: String
+        get() = sp.getString(KEY_GATEWAY_TOKEN, "") ?: ""
+        set(value) = sp.edit().putString(KEY_GATEWAY_TOKEN, value).apply()
+
+    var notifyMentionsOnly: Boolean
+        get() = sp.getBoolean(KEY_NOTIFY_MENTIONS_ONLY, true)
+        set(value) = sp.edit().putBoolean(KEY_NOTIFY_MENTIONS_ONLY, value).apply()
+
     companion object {
         private const val PREFS_NAME = "geckocord_prefs"
         private const val KEY_CLIENT_MOD = "client_mod"
@@ -61,6 +73,9 @@ class Prefs(context: Context) {
         private const val KEY_INSTALLED_MOD_ID = "installed_mod_id"
         private const val KEY_INSTALLED_MOD_VERSION = "installed_mod_version"
         private const val KEY_CHECK_UPDATES = "check_updates"
+        private const val KEY_PUSH_ENABLED = "push_enabled"
+        private const val KEY_GATEWAY_TOKEN = "gateway_token"
+        private const val KEY_NOTIFY_MENTIONS_ONLY = "notify_mentions_only"
 
         const val DEFAULT_DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
