@@ -31,5 +31,9 @@
                 <data android:scheme="https" android:host="discord.gg" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="GeckoCord Settings" />
     </application>
 </manifest>
