@@ -83,6 +83,9 @@ class MainActivity : Activity() {
     private var pendingBack: Runnable? = null
 
     private var lastUrl: String = DISCORD_URL
+    private var notificationHandler: WebNotificationHandler? = null
+    private val pendingSharedUris = mutableListOf<Uri>()
+    private var pendingSharedText: String? = null
     private var pendingPermissionCallback: GeckoSession.PermissionDelegate.Callback? = null
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
@@ -120,8 +123,13 @@ class MainActivity : Activity() {
                 .consoleOutput(true)
                 .build()
         ).also {
-            it.webNotificationDelegate = WebNotificationHandler(this)
+            val handler = WebNotificationHandler(this)
+            it.webNotificationDelegate = handler
+            notificationHandler = handler
             runtime = it
+        }
+        if (notificationHandler == null) {
+            notificationHandler = rt.webNotificationDelegate as? WebNotificationHandler
         }
 
         val sessionSettings = GeckoSessionSettings.Builder()
@@ -286,6 +294,16 @@ class MainActivity : Activity() {
                 prompt: GeckoSession.PromptDelegate.FilePrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 pendingFileResult?.complete(pendingFilePrompt?.dismiss())
+                if (pendingSharedUris.isNotEmpty()) {
+                    val uris = pendingSharedUris.toTypedArray()
+                    pendingSharedUris.clear()
+                    val response = if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
+                        prompt.confirm(this@MainActivity, uris)
+                    } else {
+                        prompt.confirm(this@MainActivity, uris.first())
+                    }
+                    return GeckoResult.fromValue(response)
+                }
                 val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
                 pendingFilePrompt = prompt
                 pendingFileResult = result
@@ -397,6 +415,11 @@ class MainActivity : Activity() {
             }
         }
         GatewayService.sync(this)
+        if (savedInstanceState == null &&
+            (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)
+        ) {
+            handleShareIntent(intent)
+        }
     }
 
     private fun resolvedUserAgent(): String? = when (prefs.userAgentMode) {
@@ -465,6 +488,10 @@ class MainActivity : Activity() {
                     this@MainActivity.port = port
                     updateBackCallback()
                     pushConfig()
+                    pendingSharedText?.let { text ->
+                        pendingSharedText = null
+                        port.postMessage(JSONObject().put("type", "insertText").put("text", text))
+                    }
                 }
             },
             NATIVE_APP
@@ -840,9 +867,75 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent) {
+        val clickedNotifId = intent.getIntExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_ID, -1)
+        if (clickedNotifId != -1) {
+            intent.removeExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_ID)
+            notificationHandler?.handleClick(clickedNotifId)
+            return
+        }
+        val dismissedNotifId = intent.getIntExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_DISMISS, -1)
+        if (dismissedNotifId != -1) {
+            intent.removeExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_DISMISS)
+            notificationHandler?.handleDismiss(dismissedNotifId)
+            return
+        }
+        if (intent.getBooleanExtra(VoiceService.EXTRA_DISCONNECT_VOICE, false)) {
+            intent.removeExtra(VoiceService.EXTRA_DISCONNECT_VOICE)
+            port?.postMessage(JSONObject().put("type", "disconnectVoice"))
+            return
+        }
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            handleShareIntent(intent)
+            return
+        }
         val url = discordDeepLink(intent) ?: return
         lastUrl = url
         session.loadUri(url)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handleShareIntent(intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (streamUri != null) {
+                    pendingSharedUris.clear()
+                    pendingSharedUris.add(streamUri)
+                    Toast.makeText(this, "Shared file ready — tap attach (+) to send", Toast.LENGTH_LONG).show()
+                    return
+                }
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (!sharedText.isNullOrBlank()) {
+                    val p = port
+                    if (p != null) {
+                        p.postMessage(JSONObject().put("type", "insertText").put("text", sharedText))
+                    } else {
+                        pendingSharedText = sharedText
+                    }
+                    Toast.makeText(this, "Shared text ready", Toast.LENGTH_SHORT).show()
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (!uris.isNullOrEmpty()) {
+                    pendingSharedUris.clear()
+                    pendingSharedUris.addAll(uris)
+                    Toast.makeText(this, "${uris.size} shared files ready — tap attach (+) to send", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
