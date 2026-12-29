@@ -3,7 +3,7 @@ package dev.geckocord
 import android.content.Context
 import android.content.SharedPreferences
 
-/** Persistent GeckoCord settings backed by SharedPreferences. */
+/** Persistent GeckoCord settings backed by SharedPreferences (with Keystore-encrypted token). */
 class Prefs(context: Context) {
     enum class ClientMod(val label: String, val extensionId: String?, val releaseRepo: String?) {
         NONE("None", null, null),
@@ -29,6 +29,26 @@ class Prefs(context: Context) {
     var customCss: String
         get() = sp.getString(KEY_CUSTOM_CSS, "") ?: ""
         set(value) = sp.edit().putString(KEY_CUSTOM_CSS, value).apply()
+
+    var presetAmoled: Boolean
+        get() = sp.getBoolean(KEY_PRESET_AMOLED, false)
+        set(value) = sp.edit().putBoolean(KEY_PRESET_AMOLED, value).apply()
+
+    var presetHideUpsells: Boolean
+        get() = sp.getBoolean(KEY_PRESET_HIDE_UPSELLS, false)
+        set(value) = sp.edit().putBoolean(KEY_PRESET_HIDE_UPSELLS, value).apply()
+
+    var presetCompactChat: Boolean
+        get() = sp.getBoolean(KEY_PRESET_COMPACT_CHAT, false)
+        set(value) = sp.edit().putBoolean(KEY_PRESET_COMPACT_CHAT, value).apply()
+
+    var stripTrackingParams: Boolean
+        get() = sp.getBoolean(KEY_STRIP_TRACKING, true)
+        set(value) = sp.edit().putBoolean(KEY_STRIP_TRACKING, value).apply()
+
+    var blockTelemetry: Boolean
+        get() = sp.getBoolean(KEY_BLOCK_TELEMETRY, true)
+        set(value) = sp.edit().putBoolean(KEY_BLOCK_TELEMETRY, value).apply()
 
     var userAgentMode: UserAgentMode
         get() = sp.getString(KEY_UA_MODE, null)
@@ -57,8 +77,34 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putBoolean(KEY_PUSH_ENABLED, value).apply()
 
     var gatewayToken: String
-        get() = sp.getString(KEY_GATEWAY_TOKEN, "") ?: ""
-        set(value) = sp.edit().putString(KEY_GATEWAY_TOKEN, value).apply()
+        get() {
+            val enc = sp.getString(KEY_GATEWAY_TOKEN_ENC, null)
+            if (enc != null) return TokenVault.decrypt(enc) ?: ""
+            // One-time migration from legacy plaintext storage.
+            val legacy = sp.getString(KEY_GATEWAY_TOKEN, null) ?: return ""
+            if (legacy.isNotEmpty()) {
+                val migrated = TokenVault.encrypt(legacy)
+                if (migrated != null) {
+                    sp.edit()
+                        .putString(KEY_GATEWAY_TOKEN_ENC, migrated)
+                        .remove(KEY_GATEWAY_TOKEN)
+                        .apply()
+                }
+            }
+            return legacy
+        }
+        set(value) {
+            if (value.isEmpty()) {
+                sp.edit().remove(KEY_GATEWAY_TOKEN_ENC).remove(KEY_GATEWAY_TOKEN).apply()
+                return
+            }
+            val enc = TokenVault.encrypt(value)
+            if (enc != null) {
+                sp.edit().putString(KEY_GATEWAY_TOKEN_ENC, enc).remove(KEY_GATEWAY_TOKEN).apply()
+            } else {
+                sp.edit().putString(KEY_GATEWAY_TOKEN, value).apply()
+            }
+        }
 
     var notifyMentionsOnly: Boolean
         get() = sp.getBoolean(KEY_NOTIFY_MENTIONS_ONLY, true)
@@ -68,6 +114,11 @@ class Prefs(context: Context) {
         private const val PREFS_NAME = "geckocord_prefs"
         private const val KEY_CLIENT_MOD = "client_mod"
         private const val KEY_CUSTOM_CSS = "custom_css"
+        private const val KEY_PRESET_AMOLED = "preset_amoled"
+        private const val KEY_PRESET_HIDE_UPSELLS = "preset_hide_upsells"
+        private const val KEY_PRESET_COMPACT_CHAT = "preset_compact_chat"
+        private const val KEY_STRIP_TRACKING = "strip_tracking"
+        private const val KEY_BLOCK_TELEMETRY = "block_telemetry"
         private const val KEY_UA_MODE = "ua_mode"
         private const val KEY_CUSTOM_UA = "custom_ua"
         private const val KEY_INSTALLED_MOD_ID = "installed_mod_id"
@@ -75,6 +126,7 @@ class Prefs(context: Context) {
         private const val KEY_CHECK_UPDATES = "check_updates"
         private const val KEY_PUSH_ENABLED = "push_enabled"
         private const val KEY_GATEWAY_TOKEN = "gateway_token"
+        private const val KEY_GATEWAY_TOKEN_ENC = "gateway_token_enc"
         private const val KEY_NOTIFY_MENTIONS_ONLY = "notify_mentions_only"
 
         const val DEFAULT_DESKTOP_UA =
