@@ -11,21 +11,23 @@ import android.content.pm.PackageManager
 import android.os.Build
 import org.mozilla.geckoview.WebNotification
 import org.mozilla.geckoview.WebNotificationDelegate
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Bridges GeckoView in-session Web Notifications to Android notifications.
- *
- * Note: Closed-app background push still requires a separate gateway listener
- * or UnifiedPush/FCM bridge.
+ * Bridges GeckoView in-session Web Notifications to Android notifications,
+ * forwarding tap and swipe-dismiss events back to Discord web.
  */
 class WebNotificationHandler(context: Context) : WebNotificationDelegate {
     companion object {
         private const val CHANNEL_ID = "messages"
         private const val BASE_NOTIFICATION_ID = 5000
+        const val EXTRA_WEB_NOTIFICATION_ID = "dev.geckocord.WEB_NOTIFICATION_ID"
+        const val EXTRA_WEB_NOTIFICATION_DISMISS = "dev.geckocord.WEB_NOTIFICATION_DISMISS"
     }
 
     private val appContext = context.applicationContext
     private val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val active = ConcurrentHashMap<Int, WebNotification>()
 
     init {
         ensureChannel()
@@ -39,10 +41,21 @@ class WebNotificationHandler(context: Context) : WebNotificationDelegate {
             return
         }
         val id = notificationId(notification)
+        active[id] = notification
         val openIntent = PendingIntent.getActivity(
             appContext,
             id,
-            Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            Intent(appContext, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_WEB_NOTIFICATION_ID, id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val dismissIntent = PendingIntent.getActivity(
+            appContext,
+            id + 100_000,
+            Intent(appContext, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_WEB_NOTIFICATION_DISMISS, id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -58,12 +71,23 @@ class WebNotificationHandler(context: Context) : WebNotificationDelegate {
             .setAutoCancel(true)
             .setOnlyAlertOnce(notification.silent)
             .setContentIntent(openIntent)
+            .setDeleteIntent(dismissIntent)
             .build()
         nm.notify(id, androidNotification)
     }
 
     override fun onCloseNotification(notification: WebNotification) {
-        nm.cancel(notificationId(notification))
+        val id = notificationId(notification)
+        active.remove(id)
+        nm.cancel(id)
+    }
+
+    fun handleClick(id: Int) {
+        active.remove(id)?.click()
+    }
+
+    fun handleDismiss(id: Int) {
+        active.remove(id)?.dismiss()
     }
 
     private fun notificationId(notification: WebNotification): Int {

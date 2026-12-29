@@ -647,6 +647,26 @@
     if (style.textContent !== css) style.textContent = css;
   }
 
+  function disconnectVoice() {
+    const panel = document.querySelector('[class*="panels_"]');
+    const btn =
+      clickable(panel && panel.querySelector('[aria-label*="Disconnect" i]')) ||
+      clickable(document.querySelector('[aria-label*="Disconnect" i]'));
+    return press(btn);
+  }
+
+  function insertText(text) {
+    if (!text) return false;
+    const editor = document.querySelector('[role="textbox"][contenteditable="true"]');
+    if (!editor) return false;
+    editor.focus();
+    try {
+      return document.execCommand("insertText", false, text);
+    } catch (_err) {
+      return false;
+    }
+  }
+
   try {
     port = browser.runtime.connectNative("geckocord");
     port.onMessage.addListener((msg) => {
@@ -654,6 +674,10 @@
         port.postMessage({ type: "backResult", id: msg.id, handled: handleBack() });
       } else if (msg && msg.type === "config") {
         if (typeof msg.customCss === "string") applyCustomCss(msg.customCss);
+      } else if (msg && msg.type === "disconnectVoice") {
+        disconnectVoice();
+      } else if (msg && msg.type === "insertText") {
+        if (typeof msg.text === "string") insertText(msg.text);
       } else if (msg && msg.type === "eval") {
         // Debug builds only (the app forwards these solely when debuggable).
         let result;

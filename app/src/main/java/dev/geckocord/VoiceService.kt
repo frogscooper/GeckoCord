@@ -20,6 +20,7 @@ class VoiceService : Service() {
         private const val CHANNEL_ID = "voice_call"
         private const val NOTIFICATION_ID = 4201
         private const val ACTION_STOP = "dev.geckocord.VOICE_STOP"
+        const val EXTRA_DISCONNECT_VOICE = "dev.geckocord.DISCONNECT_VOICE"
 
         fun start(context: Context) {
             val intent = Intent(context, VoiceService::class.java)
@@ -39,6 +40,11 @@ class VoiceService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(EXTRA_DISCONNECT_VOICE, true)
+            )
             stopSelf()
             return START_NOT_STICKY
         }
