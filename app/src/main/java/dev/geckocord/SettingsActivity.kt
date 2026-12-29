@@ -172,6 +172,69 @@ class SettingsActivity : Activity() {
         uaCard.addView(makeMutedText("Changes apply after returning to Discord."))
         root.addView(uaCard)
 
+        // Background Push Notifications section (Discord Gateway v10)
+        val pushCard = makeCard(px)
+        pushCard.addView(makeSectionTitle("Background Push Notifications"))
+        pushCard.addView(makeMutedText(
+            "Keeps a lightweight Discord Gateway WebSocket open so DMs and mentions arrive when GeckoCord is closed. Your token stays on-device and is never logged."
+        ))
+        val tokenInput = EditText(this).apply {
+            setText(prefs.gatewayToken)
+            hint = "Paste Discord user token"
+            setHintTextColor(TEXT_MUTED)
+            setTextColor(TEXT_PRIMARY)
+            setBackgroundColor(BG)
+            setPadding(px(12), px(10), px(12), px(10))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = px(8)
+                bottomMargin = px(8)
+            }
+        }
+        pushCard.addView(tokenInput)
+        val pushSwitch = Switch(this).apply {
+            text = "Enable background notifications"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.pushEnabled
+            setOnCheckedChangeListener { _, checked ->
+                if (checked && tokenInput.text.toString().trim().isEmpty()) {
+                    isChecked = false
+                    Toast.makeText(this@SettingsActivity, "Enter a token first", Toast.LENGTH_SHORT).show()
+                    return@setOnCheckedChangeListener
+                }
+                prefs.gatewayToken = tokenInput.text.toString().trim()
+                prefs.pushEnabled = checked
+                GatewayService.sync(this@SettingsActivity)
+            }
+        }
+        pushCard.addView(pushSwitch)
+        pushCard.addView(Switch(this).apply {
+            text = "Only DMs, mentions, and replies"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.notifyMentionsOnly
+            setOnCheckedChangeListener { _, checked -> prefs.notifyMentionsOnly = checked }
+        })
+        val pushButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, px(8), 0, 0)
+        }
+        pushButtons.addView(makeButton("Save Token", BLURPLE) {
+            prefs.gatewayToken = tokenInput.text.toString().trim()
+            GatewayService.sync(this)
+            Toast.makeText(this, "Token saved", Toast.LENGTH_SHORT).show()
+        })
+        pushButtons.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(px(8), 1) })
+        pushButtons.addView(makeButton("Clear Token", Color.DKGRAY) {
+            tokenInput.setText("")
+            prefs.gatewayToken = ""
+            prefs.pushEnabled = false
+            pushSwitch.isChecked = false
+            GatewayService.stop(this)
+            Toast.makeText(this, "Token cleared", Toast.LENGTH_SHORT).show()
+        })
+        pushCard.addView(pushButtons)
+        root.addView(pushCard)
+
         // Maintenance & Updates section
         val utilCard = makeCard(px)
         utilCard.addView(makeSectionTitle("Updates & Maintenance"))
