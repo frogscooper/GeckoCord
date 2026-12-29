@@ -405,7 +405,7 @@ class MainActivity : Activity() {
         )
 
         if (prefs.clientMod != Prefs.ClientMod.NONE || prefs.installedModId != null) {
-            ModManager.syncSelectedMod(rt, prefs) { status -> Log.i(TAG, status) }
+            ModManager.syncSelectedMod(this, rt, prefs) { status -> Log.i(TAG, status) }
         }
         if (prefs.checkUpdatesOnLaunch) {
             UpdateChecker.check(this) { res ->
@@ -969,7 +969,7 @@ class MainActivity : Activity() {
             val syncMod = data?.getBooleanExtra(SettingsActivity.EXTRA_SYNC_MOD, false) == true
             val needsReload = data?.getBooleanExtra(SettingsActivity.EXTRA_NEEDS_RELOAD, false) == true
             if (syncMod) {
-                ModManager.syncSelectedMod(rt, prefs) { status ->
+                ModManager.syncSelectedMod(this, rt, prefs) { status ->
                     Toast.makeText(this, status, Toast.LENGTH_SHORT).show()
                     if (needsReload) recreate()
                 }
