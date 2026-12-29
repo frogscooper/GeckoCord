@@ -231,14 +231,29 @@
     reportVoiceState();
   }
 
+  const TICK_THROTTLE_MS = 100;
   let scheduled = false;
+  let tickTimer = 0;
+  let lastTickAt = 0;
   function scheduleTick() {
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => {
-      scheduled = false;
-      tick();
-    });
+    if (scheduled || tickTimer) return;
+    const wait = TICK_THROTTLE_MS - (Date.now() - lastTickAt);
+    const run = () => {
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        lastTickAt = Date.now();
+        tick();
+      });
+    };
+    if (wait <= 0) {
+      run();
+    } else {
+      tickTimer = setTimeout(() => {
+        tickTimer = 0;
+        run();
+      }, wait);
+    }
   }
 
   // ---------- our chrome: back arrow + tab bar ----------
