@@ -116,6 +116,47 @@ object ModManager {
         }
     }
 
+    /** Sideload any Firefox WebExtension `.zip`/`.xpi` from a user-supplied HTTPS URL. */
+    fun installFromUrl(
+        context: Context,
+        runtime: GeckoRuntime,
+        prefs: Prefs,
+        url: String,
+        onComplete: (status: String) -> Unit
+    ) {
+        val appContext = context.applicationContext
+        val clean = url.trim()
+        if (!clean.startsWith("https://", ignoreCase = true)) {
+            onComplete("Extension URL must start with https://")
+            return
+        }
+        executor.execute {
+            val extracted = downloadAndExtract(appContext, Prefs.ClientMod.NONE, clean, "custom")
+            mainHandler.post {
+                if (extracted == null) {
+                    onComplete("Failed to download or extract extension")
+                    return@post
+                }
+                val prevId = prefs.installedModId
+                val finish: () -> Unit = {
+                    ensureLocal(runtime, extracted.dir, extracted.id, prefs, Prefs.ClientMod.NONE) { status ->
+                        if (status.startsWith("Failed")) {
+                            onComplete(status)
+                        } else {
+                            prefs.installedModVersion = extracted.version
+                            onComplete("Installed ${extracted.id} ${extracted.version}")
+                        }
+                    }
+                }
+                if (prevId != null && prevId != extracted.id) {
+                    uninstallById(runtime, prevId, finish)
+                } else {
+                    finish()
+                }
+            }
+        }
+    }
+
     private fun ensureLocal(
         runtime: GeckoRuntime,
         dir: File,
