@@ -24,11 +24,56 @@
         android:progressBackgroundTint="#FF1E1F22"
         android:visibility="gone" />
 
-    <org.mozilla.geckoview.GeckoView
-        android:id="@+id/geckoview"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1">
+
+        <org.mozilla.geckoview.GeckoView
+            android:id="@+id/geckoview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <LinearLayout
+            android:id="@+id/offline_overlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#FF1E1F22"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="28dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Can't reach Discord"
+                android:textColor="#FFF2F3F5"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:text="Check your connection and try again."
+                android:textColor="#FFB5BAC1"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/retry_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:backgroundTint="#FF5865F2"
+                android:paddingHorizontal="28dp"
+                android:paddingVertical="10dp"
+                android:text="Retry"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFFFF" />
+        </LinearLayout>
+    </FrameLayout>
 
     <View
         android:id="@+id/nav_spacer"
