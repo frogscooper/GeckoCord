@@ -658,18 +658,42 @@
     }, 280);
   }
 
-  function applyCustomCss(css) {
-    let style = document.getElementById("gc-custom-css");
+  function applyStyle(id, css) {
+    let style = document.getElementById(id);
     if (!css || !css.trim()) {
       if (style) style.remove();
       return;
     }
     if (!style) {
       style = document.createElement("style");
-      style.id = "gc-custom-css";
+      style.id = id;
       (document.head || root).appendChild(style);
     }
     if (style.textContent !== css) style.textContent = css;
+  }
+
+  function readSessionToken() {
+    // Only invoked when the user explicitly taps "Use current session token" in Settings.
+    try {
+      let raw = null;
+      try {
+        raw = window.localStorage.getItem("token");
+      } catch (_ignored) {}
+      if (!raw) {
+        const frame = document.createElement("iframe");
+        frame.style.display = "none";
+        document.body.appendChild(frame);
+        try {
+          raw = frame.contentWindow.localStorage.getItem("token");
+        } finally {
+          frame.remove();
+        }
+      }
+      const token = raw ? raw.replace(/^"|"$/g, "").trim() : "";
+      if (port) port.postMessage({ type: "sessionTokenResult", token });
+    } catch (_err) {
+      if (port) port.postMessage({ type: "sessionTokenResult", token: "" });
+    }
   }
 
   function disconnectVoice() {
@@ -721,7 +745,15 @@
       if (msg && msg.type === "back") {
         port.postMessage({ type: "backResult", id: msg.id, handled: handleBack() });
       } else if (msg && msg.type === "config") {
-        if (typeof msg.customCss === "string") applyCustomCss(msg.customCss);
+        if (typeof msg.presetsCss === "string") applyStyle("gc-presets-css", msg.presetsCss);
+        if (typeof msg.customCss === "string") applyStyle("gc-custom-css", msg.customCss);
+        if (typeof msg.blockTelemetry === "boolean") {
+          try {
+            browser.runtime.sendMessage({ type: "setBlockTelemetry", enabled: msg.blockTelemetry });
+          } catch (_err) {}
+        }
+      } else if (msg && msg.type === "readSessionToken") {
+        readSessionToken();
       } else if (msg && msg.type === "navigate") {
         if (typeof msg.url === "string") navigateInApp(msg.url);
       } else if (msg && msg.type === "disconnectVoice") {
