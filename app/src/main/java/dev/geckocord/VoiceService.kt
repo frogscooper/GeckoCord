@@ -17,8 +17,8 @@ import android.os.IBinder
 
 /**
  * Keeps GeckoCord alive as a microphone foreground service while connected to
- * a Discord voice channel, manages communication audio focus & speaker routing,
- * and exposes Mute / Deafen / Speaker / Disconnect notification controls.
+ * a Discord voice channel, manages communication audio focus & Bluetooth/headset/speaker
+ * routing, and exposes Mute / Deafen / Audio Route / Stop notification controls.
  */
 class VoiceService : Service() {
     companion object {
@@ -27,7 +27,7 @@ class VoiceService : Service() {
         private const val ACTION_STOP = "dev.geckocord.VOICE_STOP"
         private const val ACTION_MUTE = "dev.geckocord.VOICE_MUTE"
         private const val ACTION_DEAFEN = "dev.geckocord.VOICE_DEAFEN"
-        private const val ACTION_TOGGLE_SPEAKER = "dev.geckocord.VOICE_SPEAKER"
+        private const val ACTION_CYCLE_AUDIO = "dev.geckocord.VOICE_AUDIO_ROUTE"
 
         const val EXTRA_DISCONNECT_VOICE = "dev.geckocord.DISCONNECT_VOICE"
         const val EXTRA_VOICE_ACTION = "dev.geckocord.VOICE_ACTION"
@@ -57,6 +57,8 @@ class VoiceService : Service() {
     private var focusRequest: AudioFocusRequest? = null
     private var audioConfigured = false
     private var speakerOn = false
+    private var routeLabel = "Earpiece"
+    private var routeIndex = 0
     private var muted = false
     private var deafened = false
 
@@ -88,11 +90,12 @@ class VoiceService : Service() {
             ACTION_DEAFEN -> {
                 sendVoiceAction(VOICE_ACTION_DEAFEN)
                 deafened = !deafened
+                if (deafened) muted = true
                 refreshNotification()
                 return START_NOT_STICKY
             }
-            ACTION_TOGGLE_SPEAKER -> {
-                setSpeaker(!speakerOn)
+            ACTION_CYCLE_AUDIO -> {
+                cycleAudioRoute()
                 refreshNotification()
                 return START_NOT_STICKY
             }
@@ -147,23 +150,56 @@ class VoiceService : Service() {
                 AudioManager.AUDIOFOCUS_GAIN
             )
         }
+        // Prefer an already-connected Bluetooth or wired headset by default.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val preferred = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+            if (preferred != null && audioManager.setCommunicationDevice(preferred)) {
+                routeLabel = deviceLabel(preferred.type)
+                speakerOn = false
+            }
+        }
         audioConfigured = true
     }
 
     @Suppress("DEPRECATION")
-    private fun setSpeaker(enabled: Boolean) {
-        speakerOn = enabled
+    private fun cycleAudioRoute() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (enabled) {
-                val speaker = audioManager.availableCommunicationDevices
-                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                if (speaker != null) audioManager.setCommunicationDevice(speaker)
-            } else {
-                audioManager.clearCommunicationDevice()
+            val devices = audioManager.availableCommunicationDevices.filter {
+                it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE ||
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
             }
+            if (devices.isEmpty()) return
+            routeIndex = (routeIndex + 1) % devices.size
+            val next = devices[routeIndex]
+            if (next.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                audioManager.clearCommunicationDevice()
+                speakerOn = false
+            } else {
+                audioManager.setCommunicationDevice(next)
+                speakerOn = next.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            }
+            routeLabel = deviceLabel(next.type)
         } else {
-            audioManager.isSpeakerphoneOn = enabled
+            speakerOn = !speakerOn
+            audioManager.isSpeakerphoneOn = speakerOn
+            routeLabel = if (speakerOn) "Speaker" else "Earpiece"
         }
+    }
+
+    private fun deviceLabel(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Speaker"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET -> "Headset"
+        else -> "Earpiece"
     }
 
     @Suppress("DEPRECATION")
@@ -222,8 +258,8 @@ class VoiceService : Service() {
         val statusParts = mutableListOf<String>()
         if (deafened) statusParts += "Deafened"
         else if (muted) statusParts += "Muted"
-        if (speakerOn) statusParts += "Speaker"
-        val statusText = if (statusParts.isEmpty()) "Tap to return to the call" else statusParts.joinToString(" • ")
+        statusParts += routeLabel
+        val statusText = statusParts.joinToString(" • ")
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -248,8 +284,15 @@ class VoiceService : Service() {
             .addAction(
                 Notification.Action.Builder(
                     null,
-                    if (speakerOn) "Earpiece" else "Speaker",
-                    serviceActionIntent(3, ACTION_TOGGLE_SPEAKER)
+                    if (deafened) "Undeafen" else "Deafen",
+                    serviceActionIntent(4, ACTION_DEAFEN)
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    routeLabel,
+                    serviceActionIntent(3, ACTION_CYCLE_AUDIO)
                 ).build()
             )
             .addAction(
