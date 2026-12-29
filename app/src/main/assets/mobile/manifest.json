@@ -6,6 +6,9 @@
   "browser_specific_settings": {
     "gecko": { "id": "mobile@geckocord" }
   },
+  "background": {
+    "scripts": ["background.js"]
+  },
   "content_scripts": [
     {
       "matches": ["https://discord.com/*", "https://*.discord.com/*"],
@@ -15,5 +18,13 @@
     }
   ],
   "content_security_policy": "script-src 'self' 'unsafe-eval'; object-src 'self'",
-  "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"]
+  "permissions": [
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "webRequest",
+    "webRequestBlocking",
+    "https://discord.com/*",
+    "https://*.discord.com/*"
+  ]
 }
