@@ -16,9 +16,9 @@ Scaffold / MVP:
 
 - GeckoRuntime + GeckoSession hosting Discord web
 - Desktop user-agent (Discord mobile site is incomplete), reshaped into a phone layout by a built-in extension (`app/src/main/assets/mobile/`): channel list and chat are separate screens; edge-swipe or Back to move between them, swipe from the right edge for the member list
-- Hook for a future Vencord/Equicord WebExtension
+- Long-press the **You** tab to open native GeckoCord Settings: Vencord/Equicord WebExtension loader, custom CSS injection, User-Agent mode, cache clear, and GitHub Releases update checker
 
-Not yet: voice, push, official token bridge, plugin UI.
+Not yet: background voice foreground service, closed-app push notifications, official token bridge.
 
 ## Build
 
