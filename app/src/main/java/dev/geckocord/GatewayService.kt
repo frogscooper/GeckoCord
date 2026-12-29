@@ -16,14 +16,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -82,12 +76,8 @@ class GatewayService : Service() {
 
     private lateinit var prefs: Prefs
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val client = OkHttpClient.Builder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(30, TimeUnit.SECONDS)
-        .build()
 
-    private var socket: WebSocket? = null
+    private var socket: MiniWebSocket? = null
     private var destroyed = false
     private var reconnectAttempt = 0
     private var heartbeatIntervalMs = 0L
@@ -148,25 +138,24 @@ class GatewayService : Service() {
         }
         val baseUrl = resumeUrl ?: DEFAULT_GATEWAY_URL
         val url = if (baseUrl.contains("?")) baseUrl else "$baseUrl/?v=10&encoding=json"
-        val req = Request.Builder().url(url).build()
         awaitingAck = false
-        socket = client.newWebSocket(req, object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                handlePayload(webSocket, text)
+        socket = MiniWebSocket(url, object : MiniWebSocket.Listener {
+            override fun onMessage(ws: MiniWebSocket, text: String) {
+                mainHandler.post { handlePayload(ws, text) }
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onSocketLost(code)
+            override fun onClosed(ws: MiniWebSocket, code: Int, reason: String) {
+                mainHandler.post { onSocketLost(code) }
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.w(TAG, "Gateway failure: ${t.message}")
-                onSocketLost(response?.code ?: 0)
+            override fun onFailure(ws: MiniWebSocket, error: Throwable) {
+                Log.w(TAG, "Gateway failure: ${error.message}")
+                mainHandler.post { onSocketLost(0) }
             }
         })
     }
 
-    private fun handlePayload(ws: WebSocket, text: String) {
+    private fun handlePayload(ws: MiniWebSocket, text: String) {
         val json = try {
             JSONObject(text)
         } catch (_: Exception) {
@@ -295,7 +284,7 @@ class GatewayService : Service() {
         nm.notify(id, notification)
     }
 
-    private fun sendIdentify(ws: WebSocket) {
+    private fun sendIdentify(ws: MiniWebSocket) {
         val token = prefs.gatewayToken.trim()
         val payload = JSONObject()
             .put("op", OP_IDENTIFY)
@@ -316,7 +305,7 @@ class GatewayService : Service() {
         ws.send(payload.toString())
     }
 
-    private fun sendResume(ws: WebSocket, sid: String, seq: Int) {
+    private fun sendResume(ws: MiniWebSocket, sid: String, seq: Int) {
         val payload = JSONObject()
             .put("op", OP_RESUME)
             .put(
@@ -441,7 +430,6 @@ class GatewayService : Service() {
         mainHandler.removeCallbacks(reconnectRunnable)
         socket?.close(1000, "Service stopped")
         socket = null
-        client.dispatcher.executorService.shutdown()
         super.onDestroy()
     }
 }
