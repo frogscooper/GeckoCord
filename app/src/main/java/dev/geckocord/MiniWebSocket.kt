@@ -90,7 +90,8 @@ class MiniWebSocket(
             val sock = if (secure) {
                 val base = Socket()
                 base.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-                val ssl = SSLSocketFactory.getDefault().createSocket(base, host, port, true) as SSLSocket
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                val ssl = factory.createSocket(base, host, port, true) as SSLSocket
                 ssl.startHandshake()
                 ssl
             } else {
