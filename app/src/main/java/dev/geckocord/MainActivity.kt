@@ -456,7 +456,11 @@ class MainActivity : Activity() {
                             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
                                 PackageManager.PERMISSION_GRANTED
                             ) {
-                                VoiceService.start(this@MainActivity)
+                                VoiceService.start(
+                                    this@MainActivity,
+                                    muted = json.optBoolean("muted"),
+                                    deafened = json.optBoolean("deafened")
+                                )
                             }
                         } else {
                             VoiceService.stop(this@MainActivity)
@@ -886,6 +890,16 @@ class MainActivity : Activity() {
         if (intent.getBooleanExtra(VoiceService.EXTRA_DISCONNECT_VOICE, false)) {
             intent.removeExtra(VoiceService.EXTRA_DISCONNECT_VOICE)
             port?.postMessage(JSONObject().put("type", "disconnectVoice"))
+            return
+        }
+        intent.getStringExtra(VoiceService.EXTRA_VOICE_ACTION)?.let { action ->
+            intent.removeExtra(VoiceService.EXTRA_VOICE_ACTION)
+            val msgType = when (action) {
+                VoiceService.VOICE_ACTION_MUTE -> "toggleMute"
+                VoiceService.VOICE_ACTION_DEAFEN -> "toggleDeafen"
+                else -> null
+            }
+            if (msgType != null) port?.postMessage(JSONObject().put("type", msgType))
             return
         }
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
