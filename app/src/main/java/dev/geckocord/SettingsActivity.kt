@@ -43,7 +43,7 @@ class SettingsActivity : Activity() {
         prefs = Prefs(this)
 
         val dp = resources.displayMetrics.density
-        fun px(v: Int) = (v * dp).toInt()
+        val px: (Int) -> Int = { v -> (v * dp).toInt() }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
