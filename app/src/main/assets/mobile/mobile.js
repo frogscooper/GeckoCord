@@ -535,12 +535,22 @@
     port.postMessage({ type: "backState", canHandle });
   }
 
+  function voiceControl(label) {
+    const panel = document.querySelector('[class*="panels_"]');
+    return clickable(panel && panel.querySelector(`[aria-label="${label}"], [aria-label*="${label}" i]`));
+  }
+
   function reportVoiceState() {
     if (!port) return;
     const active = !!document.querySelector('[class*="rtcConnectionStatus"]');
-    if (active === lastVoiceState) return;
-    lastVoiceState = active;
-    port.postMessage({ type: "voiceState", active });
+    const muteBtn = active ? voiceControl("Mute") : null;
+    const deafenBtn = active ? voiceControl("Deafen") : null;
+    const muted = !!(muteBtn && muteBtn.getAttribute("aria-checked") === "true");
+    const deafened = !!(deafenBtn && deafenBtn.getAttribute("aria-checked") === "true");
+    const key = `${active}|${muted}|${deafened}`;
+    if (key === lastVoiceState) return;
+    lastVoiceState = key;
+    port.postMessage({ type: "voiceState", active, muted, deafened });
   }
 
   function handleBack() {
@@ -676,6 +686,12 @@
         if (typeof msg.customCss === "string") applyCustomCss(msg.customCss);
       } else if (msg && msg.type === "disconnectVoice") {
         disconnectVoice();
+      } else if (msg && msg.type === "toggleMute") {
+        press(voiceControl("Mute"));
+        setTimeout(reportVoiceState, 120);
+      } else if (msg && msg.type === "toggleDeafen") {
+        press(voiceControl("Deafen"));
+        setTimeout(reportVoiceState, 120);
       } else if (msg && msg.type === "insertText") {
         if (typeof msg.text === "string") insertText(msg.text);
       } else if (msg && msg.type === "eval") {
