@@ -96,6 +96,7 @@ class MainActivity : Activity() {
     private lateinit var statusSpacer: View
     private lateinit var navSpacer: View
     private lateinit var progressBar: ProgressBar
+    private lateinit var offlineOverlay: View
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,6 +107,11 @@ class MainActivity : Activity() {
         statusSpacer = findViewById(R.id.status_spacer)
         navSpacer = findViewById(R.id.nav_spacer)
         progressBar = findViewById(R.id.progress_bar)
+        offlineOverlay = findViewById(R.id.offline_overlay)
+        findViewById<View>(R.id.retry_button).setOnClickListener {
+            offlineOverlay.visibility = View.GONE
+            session.loadUri(lastUrl)
+        }
         geckoView.coverUntilFirstPaint(DISCORD_DARK)
         setupEdgeToEdge(findViewById(R.id.root))
         applyBarColors(DISCORD_DARK, DISCORD_DARK)
@@ -145,6 +151,7 @@ class MainActivity : Activity() {
         session = GeckoSession(sessionSettings)
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                offlineOverlay.visibility = View.GONE
                 progressBar.progress = 5
                 progressBar.visibility = View.VISIBLE
             }
@@ -156,7 +163,12 @@ class MainActivity : Activity() {
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 progressBar.visibility = View.GONE
-                if (success) crashTimes.clear()
+                if (success) {
+                    crashTimes.clear()
+                    offlineOverlay.visibility = View.GONE
+                } else {
+                    offlineOverlay.visibility = View.VISIBLE
+                }
             }
         }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
