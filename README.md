@@ -17,8 +17,9 @@ Scaffold / MVP:
 - GeckoRuntime + GeckoSession hosting Discord web
 - Desktop user-agent (Discord mobile site is incomplete), reshaped into a phone layout by a built-in extension (`app/src/main/assets/mobile/`): channel list and chat are separate screens; edge-swipe or Back to move between them, swipe from the right edge for the member list
 - Long-press the **You** tab to open native GeckoCord Settings: Vencord/Equicord WebExtension loader, custom CSS injection, User-Agent mode, cache clear, and GitHub Releases update checker
+- Microphone foreground service (`VoiceService`) to keep active voice calls alive in the background, plus live in-session notifications via `WebNotificationDelegate`
 
-Not yet: background voice foreground service, closed-app push notifications, official token bridge.
+Not yet: closed-app push notifications (requires gateway/UnifiedPush/FCM bridge), release keystore signing, official token bridge.
 
 ## Build
 
@@ -28,6 +29,8 @@ Not yet: background voice foreground service, closed-app push notifications, off
 
 ```bash
 ./gradlew :app:assembleDebug
+# Optional per-ABI splits (arm64-v8a, armeabi-v7a, x86_64 + universal):
+./gradlew :app:assembleDebug -PabiSplits=true
 ```
 
 Debug builds accept JavaScript from adb, run in the page's content script, with results logged under the `GeckoCordEval` tag:
