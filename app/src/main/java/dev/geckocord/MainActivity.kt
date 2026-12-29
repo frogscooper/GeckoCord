@@ -877,8 +877,13 @@ class MainActivity : Activity() {
     private fun handleIncomingIntent(intent: Intent) {
         val clickedNotifId = intent.getIntExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_ID, -1)
         if (clickedNotifId != -1) {
+            val fallbackUrl = intent.getStringExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_URL)
             intent.removeExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_ID)
-            notificationHandler?.handleClick(clickedNotifId)
+            intent.removeExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_URL)
+            val handled = notificationHandler?.handleClick(clickedNotifId) == true
+            if (!handled && !fallbackUrl.isNullOrBlank() && isDiscordUrl(fallbackUrl)) {
+                navigateToUrl(fallbackUrl)
+            }
             return
         }
         val dismissedNotifId = intent.getIntExtra(WebNotificationHandler.EXTRA_WEB_NOTIFICATION_DISMISS, -1)
@@ -907,7 +912,20 @@ class MainActivity : Activity() {
             return
         }
         val url = discordDeepLink(intent) ?: return
+        navigateToUrl(url)
+    }
+
+    private fun navigateToUrl(url: String) {
         lastUrl = url
+        val p = port
+        if (p != null) {
+            try {
+                p.postMessage(JSONObject().put("type", "navigate").put("url", url))
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "SPA navigate failed; falling back to loadUri", e)
+            }
+        }
         session.loadUri(url)
     }
 
