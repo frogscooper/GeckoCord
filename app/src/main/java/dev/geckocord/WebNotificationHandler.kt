@@ -23,6 +23,7 @@ class WebNotificationHandler(context: Context) : WebNotificationDelegate {
         private const val BASE_NOTIFICATION_ID = 5000
         const val EXTRA_WEB_NOTIFICATION_ID = "dev.geckocord.WEB_NOTIFICATION_ID"
         const val EXTRA_WEB_NOTIFICATION_DISMISS = "dev.geckocord.WEB_NOTIFICATION_DISMISS"
+        const val EXTRA_WEB_NOTIFICATION_URL = "dev.geckocord.WEB_NOTIFICATION_URL"
     }
 
     private val appContext = context.applicationContext
@@ -47,7 +48,8 @@ class WebNotificationHandler(context: Context) : WebNotificationDelegate {
             id,
             Intent(appContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_WEB_NOTIFICATION_ID, id),
+                .putExtra(EXTRA_WEB_NOTIFICATION_ID, id)
+                .putExtra(EXTRA_WEB_NOTIFICATION_URL, notification.source),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val dismissIntent = PendingIntent.getActivity(
@@ -82,8 +84,10 @@ class WebNotificationHandler(context: Context) : WebNotificationDelegate {
         nm.cancel(id)
     }
 
-    fun handleClick(id: Int) {
-        active.remove(id)?.click()
+    fun handleClick(id: Int): Boolean {
+        val notification = active.remove(id) ?: return false
+        notification.click()
+        return true
     }
 
     fun handleDismiss(id: Int) {
