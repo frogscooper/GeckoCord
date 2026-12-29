@@ -7,8 +7,8 @@ import android.content.SharedPreferences
 class Prefs(context: Context) {
     enum class ClientMod(val label: String, val extensionId: String?, val releaseRepo: String?) {
         NONE("None", null, null),
-        VENCORD("Vencord", "vencord@vendicated.dev", "Vendicated/Vencord"),
-        EQUICORD("Equicord", "equicord@equicord.org", "Equicord/Equicord"),
+        VENCORD("Vencord", "vencord-firefox@vendicated.dev", "Vendicated/Vencord"),
+        EQUICORD("Equicord", "firefox@equicord.org", "Equicord/Equicord"),
     }
 
     enum class UserAgentMode(val label: String) {
