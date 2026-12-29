@@ -1,6 +1,7 @@
 package dev.geckocord
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -19,11 +20,14 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
-/** Native GeckoCord settings screen for client mods, custom CSS, User-Agent, and updates. */
+/** Native GeckoCord settings screen for client mods, custom CSS, privacy, User-Agent, and updates. */
 class SettingsActivity : Activity() {
     companion object {
         const val EXTRA_NEEDS_RELOAD = "needs_reload"
         const val EXTRA_SYNC_MOD = "sync_mod"
+        const val EXTRA_UPDATE_MOD = "update_mod"
+        const val EXTRA_SIDELOAD_MOD_URL = "sideload_mod_url"
+        const val EXTRA_GRAB_SESSION_TOKEN = "grab_session_token"
         const val EXTRA_CLEAR_CACHE = "clear_cache"
 
         private val BG = Color.rgb(0x1E, 0x1F, 0x22)
@@ -36,6 +40,9 @@ class SettingsActivity : Activity() {
     private lateinit var prefs: Prefs
     private var needsReload = false
     private var syncMod = false
+    private var updateMod = false
+    private var sideloadModUrl: String? = null
+    private var grabSessionToken = false
     private var clearCache = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,6 +104,43 @@ class SettingsActivity : Activity() {
         }
         modCard.addView(modGroup)
         modCard.addView(modStatus)
+        val modButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, px(8), 0, 0)
+        }
+        modButtons.addView(makeButton("Update Mod", BLURPLE) {
+            if (prefs.clientMod == Prefs.ClientMod.NONE) {
+                Toast.makeText(this, "Select Vencord or Equicord first", Toast.LENGTH_SHORT).show()
+                return@makeButton
+            }
+            updateMod = true
+            needsReload = true
+            modStatus.text = "Will fetch latest ${prefs.clientMod.label} on return."
+        })
+        modButtons.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(px(8), 1) })
+        modButtons.addView(makeButton("Sideload URL", Color.DKGRAY) {
+            val urlInput = EditText(this).apply {
+                hint = "https://.../extension-firefox.zip"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Sideload WebExtension")
+                .setMessage("Enter an HTTPS URL to a Firefox .zip or .xpi extension.")
+                .setView(urlInput)
+                .setPositiveButton("Install") { _, _ ->
+                    val url = urlInput.text.toString().trim()
+                    if (url.startsWith("https://", ignoreCase = true)) {
+                        sideloadModUrl = url
+                        needsReload = true
+                        modStatus.text = "Will sideload custom extension on return."
+                    } else {
+                        Toast.makeText(this, "URL must start with https://", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        })
+        modCard.addView(modButtons)
         root.addView(modCard)
 
         // Custom CSS / Theme section
@@ -133,6 +177,46 @@ class SettingsActivity : Activity() {
         })
         cssCard.addView(cssButtons)
         root.addView(cssCard)
+
+        // Theme Presets section
+        val presetsCard = makeCard(px)
+        presetsCard.addView(makeSectionTitle("Theme & Layout Presets"))
+        presetsCard.addView(Switch(this).apply {
+            text = "AMOLED true black (#000000)"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.presetAmoled
+            setOnCheckedChangeListener { _, checked -> prefs.presetAmoled = checked }
+        })
+        presetsCard.addView(Switch(this).apply {
+            text = "Hide Nitro, Shop & Quest upsells"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.presetHideUpsells
+            setOnCheckedChangeListener { _, checked -> prefs.presetHideUpsells = checked }
+        })
+        presetsCard.addView(Switch(this).apply {
+            text = "Compact chat spacing"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.presetCompactChat
+            setOnCheckedChangeListener { _, checked -> prefs.presetCompactChat = checked }
+        })
+        root.addView(presetsCard)
+
+        // Privacy section
+        val privacyCard = makeCard(px)
+        privacyCard.addView(makeSectionTitle("Privacy"))
+        privacyCard.addView(Switch(this).apply {
+            text = "Strip tracking params on external links"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.stripTrackingParams
+            setOnCheckedChangeListener { _, checked -> prefs.stripTrackingParams = checked }
+        })
+        privacyCard.addView(Switch(this).apply {
+            text = "Block Discord analytics (/api/*/science)"
+            setTextColor(TEXT_PRIMARY)
+            isChecked = prefs.blockTelemetry
+            setOnCheckedChangeListener { _, checked -> prefs.blockTelemetry = checked }
+        })
+        root.addView(privacyCard)
 
         // User-Agent section
         val uaCard = makeCard(px)
@@ -233,6 +317,11 @@ class SettingsActivity : Activity() {
             Toast.makeText(this, "Token cleared", Toast.LENGTH_SHORT).show()
         })
         pushCard.addView(pushButtons)
+        pushCard.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, px(8)) })
+        pushCard.addView(makeButton("Use Current Session Token", Color.rgb(0x3B, 0xA5, 0x5D)) {
+            grabSessionToken = true
+            finishWithResult()
+        })
         root.addView(pushCard)
 
         // Maintenance & Updates section
@@ -303,6 +392,9 @@ class SettingsActivity : Activity() {
             Intent()
                 .putExtra(EXTRA_NEEDS_RELOAD, needsReload)
                 .putExtra(EXTRA_SYNC_MOD, syncMod)
+                .putExtra(EXTRA_UPDATE_MOD, updateMod)
+                .putExtra(EXTRA_SIDELOAD_MOD_URL, sideloadModUrl)
+                .putExtra(EXTRA_GRAB_SESSION_TOKEN, grabSessionToken)
                 .putExtra(EXTRA_CLEAR_CACHE, clearCache)
         )
         finish()
