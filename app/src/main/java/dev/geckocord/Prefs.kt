@@ -110,6 +110,22 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_NOTIFY_MENTIONS_ONLY, true)
         set(value) = sp.edit().putBoolean(KEY_NOTIFY_MENTIONS_ONLY, value).apply()
 
+    var biometricLockEnabled: Boolean
+        get() = sp.getBoolean(KEY_BIOMETRIC_LOCK, false)
+        set(value) = sp.edit().putBoolean(KEY_BIOMETRIC_LOCK, value).apply()
+
+    var pipEnabled: Boolean
+        get() = sp.getBoolean(KEY_PIP_ENABLED, true)
+        set(value) = sp.edit().putBoolean(KEY_PIP_ENABLED, value).apply()
+
+    var unifiedPushEnabled: Boolean
+        get() = sp.getBoolean(KEY_UNIFIED_PUSH_ENABLED, false)
+        set(value) = sp.edit().putBoolean(KEY_UNIFIED_PUSH_ENABLED, value).apply()
+
+    var unifiedPushEndpoint: String
+        get() = sp.getString(KEY_UNIFIED_PUSH_ENDPOINT, "") ?: ""
+        set(value) = sp.edit().putString(KEY_UNIFIED_PUSH_ENDPOINT, value).apply()
+
     companion object {
         private const val PREFS_NAME = "geckocord_prefs"
         private const val KEY_CLIENT_MOD = "client_mod"
@@ -128,6 +144,10 @@ class Prefs(context: Context) {
         private const val KEY_GATEWAY_TOKEN = "gateway_token"
         private const val KEY_GATEWAY_TOKEN_ENC = "gateway_token_enc"
         private const val KEY_NOTIFY_MENTIONS_ONLY = "notify_mentions_only"
+        private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
+        private const val KEY_PIP_ENABLED = "pip_enabled"
+        private const val KEY_UNIFIED_PUSH_ENABLED = "unified_push_enabled"
+        private const val KEY_UNIFIED_PUSH_ENDPOINT = "unified_push_endpoint"
 
         const val DEFAULT_DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
