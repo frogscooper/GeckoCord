@@ -58,6 +58,7 @@
   let lastBars = "";
   let barsTimer = 0;
   let lastBackState = null;
+  let lastVoiceState = null;
 
   const isMobile = () => root.hasAttribute("data-gc-mobile");
   const view = () => root.getAttribute("data-gc-view");
@@ -227,6 +228,7 @@
     layoutChrome();
     reportBarsSoon();
     reportBackState();
+    reportVoiceState();
   }
 
   let scheduled = false;
@@ -533,6 +535,14 @@
     port.postMessage({ type: "backState", canHandle });
   }
 
+  function reportVoiceState() {
+    if (!port) return;
+    const active = !!document.querySelector('[class*="rtcConnectionStatus"]');
+    if (active === lastVoiceState) return;
+    lastVoiceState = active;
+    port.postMessage({ type: "voiceState", active });
+  }
+
   function handleBack() {
     if (document.querySelector("[data-gc-sheet]") || root.hasAttribute("data-gc-layered")) {
       pressEscape();
@@ -659,8 +669,10 @@
     port.onDisconnect.addListener(() => {
       port = null;
       lastBackState = null;
+      lastVoiceState = null;
     });
     reportBackState();
+    reportVoiceState();
   } catch (err) {
     console.warn("GeckoCord: native messaging unavailable", err);
   }
