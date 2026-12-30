@@ -15,7 +15,6 @@ object UpdateChecker {
     private const val TIMEOUT_MS = 8_000
 
     private val executor = Executors.newSingleThreadExecutor()
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     sealed class Result {
         data class UpdateAvailable(val version: String, val releaseUrl: String) : Result()
@@ -34,7 +33,7 @@ object UpdateChecker {
         val current = currentVersion(context)
         executor.execute {
             val result = fetchLatest(current)
-            mainHandler.post { callback(result) }
+            Handler(Looper.getMainLooper()).post { callback(result) }
         }
     }
 
