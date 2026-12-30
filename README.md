@@ -29,10 +29,13 @@ Not yet: release keystore signing, official token bridge.
 - GeckoView from `https://maven.mozilla.org/maven2/`
 
 ```bash
+./gradlew :app:runUnitTests
 ./gradlew :app:assembleDebug
 # Optional per-ABI splits (arm64-v8a, armeabi-v7a, x86_64 + universal):
 ./gradlew :app:assembleDebug -PabiSplits=true
 ```
+
+For manual release verification on a device or emulator, see the [On-Device Smoke Test Checklist](docs/SMOKE_TEST.md).
 
 Debug builds accept JavaScript from adb, run in the page's content script, with results logged under the `GeckoCordEval` tag:
 
