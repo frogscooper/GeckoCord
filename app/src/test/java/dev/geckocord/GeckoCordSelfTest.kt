@@ -165,6 +165,7 @@ object GeckoCordSelfTest {
                 server.close()
             }
         }
+        serverThread.isDaemon = true
         serverThread.start()
 
         val ws = MiniWebSocket(
@@ -186,11 +187,16 @@ object GeckoCordSelfTest {
                 }
             }
         )
-        ws.send("hello-gecko")
+        try {
+            ws.send("hello-gecko")
 
-        check(msgLatch.await(5, TimeUnit.SECONDS), "Timed out waiting for WebSocket messages")
-        check(closedLatch.await(5, TimeUnit.SECONDS), "Timed out waiting for WebSocket close")
-        serverThread.join(3000)
+            check(msgLatch.await(5, TimeUnit.SECONDS), "Timed out waiting for WebSocket messages")
+            check(closedLatch.await(5, TimeUnit.SECONDS), "Timed out waiting for WebSocket close")
+            serverThread.join(3000)
+        } finally {
+            ws.cancel()
+            runCatching { server.close() }
+        }
 
         serverError.get()?.let { throw AssertionError("Server/client error: ${it.message}", it) }
         check(received == listOf("single", "frag-ment"), "Unexpected received messages: $received")
