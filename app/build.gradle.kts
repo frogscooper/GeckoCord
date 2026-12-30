@@ -48,3 +48,17 @@ android {
 dependencies {
     implementation("org.mozilla.geckoview:geckoview:162.0.20261218144139")
 }
+
+tasks.register<JavaExec>("runUnitTests") {
+    group = "verification"
+    description = "Runs GeckoCord's zero-dependency JVM unit and WebSocket loopback tests."
+    dependsOn("compileDebugKotlin", "compileDebugUnitTestKotlin")
+    mainClass.set("dev.geckocord.GeckoCordSelfTest")
+    classpath = files(
+        layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes"),
+        layout.buildDirectory.dir("intermediates/built_in_kotlinc/debugUnitTest/compileDebugUnitTestKotlin/classes"),
+        configurations.getByName("debugRuntimeClasspath").incoming.artifactView {
+            componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+        }.files,
+    )
+}
