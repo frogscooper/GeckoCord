@@ -34,6 +34,8 @@ class MiniWebSocket(
     private val random = SecureRandom()
     private val closed = AtomicBoolean(false)
     private val writeLock = Any()
+    private var handshakeDone = false
+    private val pendingFrames = ArrayDeque<Pair<Int, ByteArray>>()
     private val readExecutor = Executors.newSingleThreadExecutor()
     private val writeExecutor = Executors.newSingleThreadExecutor()
 
@@ -50,7 +52,7 @@ class MiniWebSocket(
     fun send(text: String): Boolean {
         if (closed.get()) return false
         val payload = text.toByteArray(Charsets.UTF_8)
-        writeExecutor.execute { sendFrame(OP_TEXT, payload) }
+        writeExecutor.execute { sendOrQueue(OP_TEXT, payload) }
         return true
     }
 
@@ -130,6 +132,14 @@ class MiniWebSocket(
                 ?.trim()
             if (actualAccept != expectedAccept) {
                 throw IllegalStateException("Invalid Sec-WebSocket-Accept header")
+            }
+
+            val toFlush = synchronized(writeLock) {
+                handshakeDone = true
+                pendingFrames.toList().also { pendingFrames.clear() }
+            }
+            for ((op, data) in toFlush) {
+                sendFrame(op, data)
             }
 
             readLoop(input)
@@ -217,6 +227,18 @@ class MiniWebSocket(
                 }
             }
         }
+    }
+
+    private fun sendOrQueue(opcode: Int, payload: ByteArray) {
+        val ready = synchronized(writeLock) {
+            if (handshakeDone) {
+                true
+            } else {
+                if (!closed.get()) pendingFrames.addLast(opcode to payload)
+                false
+            }
+        }
+        if (ready) sendFrame(opcode, payload)
     }
 
     private fun sendFrame(opcode: Int, payload: ByteArray) {
